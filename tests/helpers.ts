@@ -1,13 +1,11 @@
 /**
- * Test doubles: a token endpoint, an unsigned ID token, and a body reader.
- *
- * The ID token is deliberately unsigned. Signature verification is a separate
- * documented step this plugin does not perform, so the checks under test are
- * claim checks — and signing a token would only test the fixture.
+ * Test doubles: a token endpoint, locally signed ID tokens, and public keys.
+ * The signing key exists only in this test process; no real account is used.
  */
 
 import { createServer, type Server } from 'node:http'
 import assert from 'node:assert/strict'
+import { generateKeyPairSync, sign } from 'node:crypto'
 
 /** Narrow an expected fixture element with a real runtime assertion. */
 export function required<T>(value: T | undefined): T {
@@ -25,15 +23,25 @@ export interface RecordedRequest {
 /** A live token endpoint and the requests it saw. */
 export interface TokenServer {
   url: string
+  jwksUrl: string
+  readonly jwksRequests: number
   requests: RecordedRequest[]
   close(): Promise<void>
 }
 
-/** Build an unsigned JWT whose payload carries `claims`. */
-export function jwt(claims: Record<string, unknown>): string {
+const signingKey = generateKeyPairSync('rsa', { modulusLength: 2048 })
+
+/** Public keys used only by local fixture endpoints. */
+export const TEST_JWKS = {
+  keys: [{ ...signingKey.publicKey.export({ format: 'jwk' }), alg: 'RS256', use: 'sig', kid: 'test-rsa' }],
+}
+
+/** Build an RS256 JWT whose payload carries `claims`. */
+export function jwt(claims: Record<string, unknown>, kid = 'test-rsa'): string {
   const encode = (value: unknown): string =>
     Buffer.from(JSON.stringify(value), 'utf8').toString('base64url')
-  return `${encode({ alg: 'none', typ: 'JWT' })}.${encode(claims)}.`
+  const signed = `${encode({ alg: 'RS256', typ: 'JWT', kid })}.${encode(claims)}`
+  return `${signed}.${sign('RSA-SHA256', Buffer.from(signed), signingKey.privateKey).toString('base64url')}`
 }
 
 /** ID-token claims addressing one issued client id and nonce. */
@@ -74,7 +82,14 @@ export interface TokenReply {
  */
 export async function startTokenServer(reply: TokenReply): Promise<TokenServer> {
   const requests: RecordedRequest[] = []
+  let jwksRequests = 0
   const server: Server = createServer((request, response) => {
+    if (request.url === '/jwks') {
+      jwksRequests += 1
+      response.writeHead(200, { 'content-type': 'application/json' })
+      response.end(JSON.stringify(TEST_JWKS))
+      return
+    }
     let body = ''
     request.setEncoding('utf8')
     request.on('data', (chunk: string) => { body += chunk })
@@ -95,6 +110,8 @@ export async function startTokenServer(reply: TokenReply): Promise<TokenServer> 
   if (address === null || typeof address === 'string') throw new Error('token server bound no port')
   return {
     url: `http://127.0.0.1:${address.port}/token`,
+    jwksUrl: `http://127.0.0.1:${address.port}/jwks`,
+    get jwksRequests() { return jwksRequests },
     requests,
     close: () => new Promise<void>((resolve, reject) => {
       server.close(error => { error === undefined ? resolve() : reject(error) })

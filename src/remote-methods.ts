@@ -50,6 +50,10 @@ export interface RemoteMethod {
 export const REMOTE_METHODS: readonly RemoteMethod[] = [
   { method: 'status', parameters: [] },
   { method: 'begin', parameters: [] },
+  { method: 'addWorkspace', parameters: [] },
+  { method: 'enablePlan', parameters: [] },
+  { method: 'reconnect', parameters: [{ wire: 'subject' }] },
+  { method: 'activate', parameters: [{ wire: 'subject' }] },
   { method: 'submit', parameters: [{ wire: 'value' }] },
   { method: 'cancel', parameters: [] },
   { method: 'signOut', parameters: [{ wire: 'subject', optional: true }] },

@@ -18,6 +18,7 @@
  */
 
 import type { ChatGptCredential } from './credential.ts'
+import { endpointError } from './errors.ts'
 
 /** Where the authorization server describes its endpoints. */
 export const DISCOVERY_URL = 'https://auth.openai.com/.well-known/openid-configuration'
@@ -109,6 +110,13 @@ export async function revokeGrant(
   credential: ChatGptCredential,
   options: RevokeOptions = {},
 ): Promise<RevocationResult> {
+  // An identity-only grant need not contain renewable credentials. Never send
+  // "undefined" as a token or invent an access-token revocation contract.
+  if (typeof credential.refreshToken !== 'string' || credential.refreshToken.length === 0) {
+    return credential.accessToken === undefined
+      ? { confirmed: true }
+      : { confirmed: false, reason: 'this connection has no refresh token to revoke; disconnect the app in ChatGPT Settings to remove remote access' }
+  }
   const endpoint = await revocationEndpoint(options)
   let lastReason = 'the revocation request did not complete'
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
@@ -133,8 +141,7 @@ export async function revokeGrant(
       // An empty 200 is the documented success, including for a token that was
       // already invalid — so a second sign-out is not an error.
       if (response.ok) return { confirmed: true }
-      const body = await response.text().catch(() => '')
-      lastReason = `the server refused the revocation (${response.status})${body.length > 0 ? `: ${body.slice(0, 200)}` : ''}`
+      lastReason = (await endpointError('revocation', response)).message
       // Only a server-side failure is worth retrying; a refusal of the request
       // itself would be refused again.
       if (response.status < 500) return { confirmed: false, reason: lastReason }

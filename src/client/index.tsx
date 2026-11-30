@@ -48,7 +48,7 @@ interface StatusView {
   email?: string
   plan?: string
   expiresAt?: number
-  accounts: { subject: string, email?: string, active: boolean }[]
+  accounts: { subject: string, email?: string, plan?: string, signedIn?: boolean, active: boolean }[]
   pending?: { url: string, redirectUri: string }
   roster?: { count: number, error?: string }
   /** Set when the stored grant can no longer be refreshed and must be replaced. */
@@ -67,6 +67,10 @@ interface SignOutOutcome {
 interface ChatGptRemote {
   status(): Promise<RemoteResult<StatusView>>
   begin(): Promise<RemoteResult<StatusView>>
+  addWorkspace(): Promise<RemoteResult<StatusView>>
+  enablePlan(): Promise<RemoteResult<StatusView>>
+  reconnect(subject: string): Promise<RemoteResult<StatusView>>
+  activate(subject: string): Promise<RemoteResult<StatusView>>
   submit(value: string): Promise<RemoteResult<StatusView>>
   cancel(): Promise<RemoteResult<StatusView>>
   /**
@@ -190,17 +194,22 @@ export function ChatGptCard({ ctx, mounting }: { ctx: ClientContext, mounting: P
   /** Set when signing out worked locally but the server did not confirm it. */
   const [revocationNote, setRevocationNote] = useState<string | undefined>(undefined)
   const urlRef = useRef<HTMLInputElement>(null)
+  const requestVersion = useRef(0)
+  const acting = useRef(false)
 
   const refresh = useCallback(async () => {
+    if (acting.current) return
+    const version = ++requestVersion.current
     try {
       // The mount's own refusal explains far more than a wait that timed out
       // behind it, so it is preferred whenever there is one.
       const refused = await mounting
       if (refused !== undefined) throw new Error(`the sign-in service could not be mounted: ${refused}`)
       const remote = await waitForRemote(ctx)
-      setStatus(unwrap(await remote.status()))
+      const next = unwrap(await remote.status())
+      if (version === requestVersion.current) setStatus(next)
     } catch (error) {
-      setStatus({
+      if (version === requestVersion.current) setStatus({
         signedIn: false,
         planUsageDenied: false,
         accounts: [],
@@ -221,12 +230,15 @@ export function ChatGptCard({ ctx, mounting }: { ctx: ClientContext, mounting: P
   }, [status?.pending, refresh])
 
   const act = useCallback(async (operation: (remote: ChatGptRemote) => Promise<RemoteResult<StatusView>>) => {
+    acting.current = true
+    const version = ++requestVersion.current
     setBusy(true)
     try {
       const remote = await waitForRemote(ctx)
-      setStatus(unwrap(await operation(remote)))
+      const next = unwrap(await operation(remote))
+      if (version === requestVersion.current) setStatus(next)
     } catch (error) {
-      setStatus(previous => ({
+      if (version === requestVersion.current) setStatus(previous => ({
         signedIn: false,
         planUsageDenied: false,
         accounts: [],
@@ -234,6 +246,7 @@ export function ChatGptCard({ ctx, mounting }: { ctx: ClientContext, mounting: P
         error: error instanceof Error ? error.message : String(error),
       }))
     } finally {
+      acting.current = false
       setBusy(false)
     }
   }, [ctx])
@@ -280,22 +293,36 @@ export function ChatGptCard({ ctx, mounting }: { ctx: ClientContext, mounting: P
 
       {showsAccount ? (
         <>
-          <Fact label="Account">{status.email ?? activeSubject ?? 'unknown'}</Fact>
+          <Fact label="Account">{status.email ?? 'ChatGPT account'}</Fact>
           <Fact label="Models">
             {status.planUsageDenied
               ? 'Authorize plan usage to use this account'
               : rosterLine(status.roster)}
           </Fact>
           {status.expiresAt === undefined ? null : (
-            <Fact label="Token">
-              {`refreshes automatically (valid to ${new Date(status.expiresAt).toLocaleTimeString()})`}
+            <Fact label="Access">
+              {`valid to ${new Date(status.expiresAt).toLocaleTimeString()}`}
             </Fact>
           )}
+          {status.planUsageDenied ? (
+            <div style={{ fontSize: '0.8125rem', color: 'var(--dsw-alias-text-secondary, #888)' }}>
+              Your account is connected, but ChatGPT plan usage was not authorized. You can
+              request it below; your workspace's application and member permissions still apply.
+            </div>
+          ) : null}
           <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.25rem' }}>
+            {status.planUsageDenied && pending === undefined ? (
+              <Button variant="primary" size="sm" disabled={busy} onClick={() => {
+                setPasted('')
+                void act(remote => remote.enablePlan())
+              }}>
+                Enable ChatGPT plan
+              </Button>
+            ) : null}
             <Button
               variant="outline"
               size="sm"
-              disabled={busy}
+              disabled={busy || pending !== undefined}
               onClick={() => {
                 void act(async (remote) => {
                   const result = await remote.signOut(activeSubject)
@@ -325,8 +352,8 @@ export function ChatGptCard({ ctx, mounting }: { ctx: ClientContext, mounting: P
             </div>
           ) : null}
           <div style={{ fontSize: '0.8125rem' }}>
-            Use your ChatGPT subscription instead of an API key. Signing in authorizes this
-            installation to spend your plan on model calls; the token stays on this machine.
+            Sign in with ChatGPT, then choose whether to allow this connection to use your
+            ChatGPT plan. Credentials stay on this machine.
           </div>
           <div style={{ display: 'flex', gap: '0.5rem' }}>
             <Button variant="primary" disabled={busy} onClick={() => { void act(remote => remote.begin()) }}>
@@ -334,7 +361,9 @@ export function ChatGptCard({ ctx, mounting }: { ctx: ClientContext, mounting: P
             </Button>
           </div>
         </>
-      ) : (
+      ) : null}
+
+      {pending === undefined ? null : (
         <>
           <div style={{ fontSize: '0.8125rem' }}>
             Open the authorization page. When the browser returns to{' '}
@@ -396,6 +425,50 @@ export function ChatGptCard({ ctx, mounting }: { ctx: ClientContext, mounting: P
           </div>
         </>
       )}
+
+      {pending === undefined ? (
+        <>
+          <div>
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => {
+              setPasted('')
+              setRevocationNote(undefined)
+              void act(remote => remote.addWorkspace())
+            }}>
+              Add account or workspace
+            </Button>
+          </div>
+          {status.accounts.length === 0 ? null : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', fontSize: '0.8125rem' }}>
+              <strong>Saved connections</strong>
+              {status.accounts.map((account, index) => {
+                const label = `Connection ${String(index + 1)} · ${account.email ?? 'ChatGPT account'}`
+                  + (account.plan === undefined ? '' : ` · ${account.plan}`)
+                return (
+                  <div key={account.subject} style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'center' }}>
+                    <span>{label}</span>
+                    {account.active ? <Tag tone="neutral">Active</Tag> : null}
+                    {!account.active && account.signedIn !== false ? (
+                      <Button variant="outline" size="sm" disabled={busy} aria-label={`Use ${label}`} onClick={() => {
+                        setRevocationNote(undefined)
+                        void act(remote => remote.activate(account.subject))
+                      }}>
+                        Use connection
+                      </Button>
+                    ) : null}
+                    <Button variant="ghost" size="sm" disabled={busy} aria-label={`Reconnect ${label}`} onClick={() => {
+                      setPasted('')
+                      setRevocationNote(undefined)
+                      void act(remote => remote.reconnect(account.subject))
+                    }}>
+                      Reconnect
+                    </Button>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </>
+      ) : null}
     </div>
   )
 }

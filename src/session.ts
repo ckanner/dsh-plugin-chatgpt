@@ -48,8 +48,8 @@ export interface ChatGptStatusView {
   plan?: string
   /** When the active access token stops being usable, epoch milliseconds. */
   expiresAt?: number
-  /** Every authorized account, for a future account switcher. */
-  accounts: { subject: string, email?: string, active: boolean }[]
+  /** Saved connections; `subject` is an opaque local key, not an identity claim. */
+  accounts: { subject: string, email?: string, plan?: string, signedIn?: boolean, active: boolean }[]
   /**
    * Whether the stored grant can no longer be refreshed, so only a new sign-in
    * restores plan usage.
@@ -104,6 +104,8 @@ export class ChatGptSession {
   private pending: SignInAttempt | undefined
   private lastError: string | undefined
   private completing: Promise<void> | undefined
+  /** Invalidates callbacks from cancelled attempts, including listeners still opening. */
+  private generation = 0
 
   /**
    * @param auth - the credential owner this session drives.
@@ -118,20 +120,32 @@ export class ChatGptSession {
 
   /** What the card should render now, including what the account can serve. */
   async status(): Promise<ChatGptStatusView> {
-    const status = this.auth.status()
-    const pending = this.pending
-    const roster = await this.roster()
-    const needsSignIn = roster.needsSignIn === true
-    return {
-      ...status,
-      // A stored grant with dead refresh rights is not usable plan access; the
-      // card must offer a new sign-in instead of a green "Signed in" tag.
-      ...needsSignIn ? { signedIn: false, needsSignIn: true } : {},
-      roster,
-      ...pending === undefined ? {} : {
-        pending: { url: pending.authorizationUrl, redirectUri: pending.redirectUri },
-      },
-      ...this.lastError === undefined ? {} : { error: this.lastError },
+    for (;;) {
+      const generation = this.generation
+      const namespace = this.auth.active()?.replayNamespace
+      const roster = await this.roster()
+      const currentNamespace = this.auth.active()?.replayNamespace
+      // A connection switch or successful reauthorization may overtake a slow
+      // model request. Its result must not label the new connection as refused.
+      // A terminal refresh can remove the old credential: keep that failure so
+      // the user still sees why signing in is required.
+      if (generation !== this.generation || (currentNamespace !== undefined && namespace !== currentNamespace)) continue
+      // Listing can refresh the grant and change its permissions. Read account
+      // facts and the current attempt only after that work has settled.
+      const status = this.auth.status()
+      const pending = this.pending
+      const needsSignIn = roster.needsSignIn === true
+      return {
+        ...status,
+        // A stored grant with dead refresh rights is not usable plan access; the
+        // card must offer a new sign-in instead of a green "Signed in" tag.
+        ...needsSignIn ? { signedIn: false, needsSignIn: true } : {},
+        roster,
+        ...pending === undefined ? {} : {
+          pending: { url: pending.authorizationUrl, redirectUri: pending.redirectUri },
+        },
+        ...this.lastError === undefined ? {} : { error: this.lastError },
+      }
     }
   }
 
@@ -164,29 +178,76 @@ export class ChatGptSession {
    * @returns the state, now carrying a pending attempt.
    */
   async begin(): Promise<ChatGptStatusView> {
+    return this.start({ mode: 'reconnect' })
+  }
+
+  /** Register another account or workspace without replacing the current connection. */
+  async addWorkspace(): Promise<ChatGptStatusView> {
+    return this.start({ mode: 'add-workspace' })
+  }
+
+  /** Ask for plan consent only after the user explicitly chooses this action. */
+  async enablePlan(): Promise<ChatGptStatusView> {
+    return this.start({ mode: 'enable-plan' })
+  }
+
+  /** Reauthorize one saved registration, preserving its account and workspace binding. */
+  async reconnect(subject: string): Promise<ChatGptStatusView> {
+    return this.start({ mode: 'reconnect', accountKey: subject })
+  }
+
+  /** Use a connection that already has credentials, without opening another authorization. */
+  async activate(subject: string): Promise<ChatGptStatusView> {
     this.cancelPending()
     this.lastError = undefined
     try {
-      const attempt = await this.auth.begin()
-      this.pending = attempt
-      this.completing = attempt.result.then(
-        (credential) => {
-          this.auth.adopt(credential)
-          // The roster is per account, so a listing produced by the previous
-          // account must not outlive the sign-in that replaces it.
-          this.adapter.forgetListing()
-          this.pending = undefined
-          // The account can serve models now, and a selector that is holding the
-          // empty catalog from before this sign-in has no other way to learn it.
-          this.onRosterChanged()
-        },
-        (error: unknown) => {
-          this.lastError = error instanceof Error ? error.message : String(error)
-          this.pending = undefined
-        },
-      )
+      this.auth.activate(subject)
+      this.adapter.forgetListing()
+      this.onRosterChanged()
     } catch (error) {
       this.lastError = error instanceof Error ? error.message : String(error)
+    }
+    return this.status()
+  }
+
+  /** Open one of the explicit authorization actions. */
+  private async start(options: {
+    mode: 'reconnect' | 'add-workspace' | 'enable-plan'
+    accountKey?: string
+  }): Promise<ChatGptStatusView> {
+    this.cancelPending()
+    const generation = this.generation
+    this.lastError = undefined
+    try {
+      const attempt = await this.auth.begin(options)
+      if (generation !== this.generation) {
+        // A cancel or a later start may win before the listener has bound.
+        // Observe the rejection before cancelling so it cannot become unhandled.
+        void attempt.result.catch(() => {})
+        attempt.cancel('superseded by a new sign-in attempt')
+        return this.status()
+      }
+      this.pending = attempt
+      this.completing = attempt.result.then((credential) => {
+        if (generation !== this.generation) return
+        this.auth.adopt(credential)
+        // The roster is per account, so a listing produced by the previous
+        // account must not outlive the sign-in that replaces it.
+        this.adapter.forgetListing()
+        this.pending = undefined
+        this.lastError = undefined
+        // The account can serve models now, and a selector that is holding the
+        // empty catalog from before this sign-in has no other way to learn it.
+        this.onRosterChanged()
+      }).catch((error: unknown) => {
+        if (generation !== this.generation) return
+        this.lastError = error instanceof Error ? error.message : String(error)
+        this.pending = undefined
+      })
+    } catch (error) {
+      if (generation === this.generation) {
+        this.lastError = error instanceof Error ? error.message : String(error)
+      }
     }
     return await this.status()
   }
@@ -202,6 +263,7 @@ export class ChatGptSession {
    */
   async submit(value: string): Promise<ChatGptStatusView> {
     const attempt = this.pending
+    const generation = this.generation
     if (attempt === undefined) {
       this.lastError = 'no sign-in attempt is open; start one first'
       return await this.status()
@@ -209,7 +271,9 @@ export class ChatGptSession {
     try {
       await attempt.submit(value)
     } catch (error) {
-      this.lastError = error instanceof Error ? error.message : String(error)
+      if (generation === this.generation) {
+        this.lastError = error instanceof Error ? error.message : String(error)
+      }
       return await this.status()
     }
     await this.settle()
@@ -222,6 +286,7 @@ export class ChatGptSession {
    */
   async cancel(): Promise<ChatGptStatusView> {
     this.cancelPending()
+    this.lastError = undefined
     return await this.status()
   }
 
@@ -232,6 +297,7 @@ export class ChatGptSession {
    */
   async signOut(subject?: string): Promise<ChatGptSignOutOutcome> {
     this.cancelPending()
+    this.lastError = undefined
     const result = await this.auth.revoke(subject)
     this.adapter.forgetListing()
     this.onRosterChanged()
@@ -246,14 +312,23 @@ export class ChatGptSession {
   private async settle(): Promise<void> {
     const completing = this.completing
     if (completing === undefined) return
-    await Promise.race([
-      completing,
-      new Promise<void>(resolve => { setTimeout(resolve, SUBMIT_TIMEOUT_MS) }),
-    ])
+    let timer: NodeJS.Timeout | undefined
+    try {
+      await Promise.race([
+        completing,
+        new Promise<void>(resolve => {
+          timer = setTimeout(resolve, SUBMIT_TIMEOUT_MS)
+          timer.unref?.()
+        }),
+      ])
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
   }
 
   /** Abandon the open attempt, if any. */
   private cancelPending(): void {
+    this.generation += 1
     const attempt = this.pending
     this.pending = undefined
     this.completing = undefined

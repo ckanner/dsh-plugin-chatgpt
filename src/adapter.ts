@@ -28,7 +28,7 @@ import { ApiError, listModels, streamTurn } from './api/client.ts'
 import { BlockTranslator, type AdapterChunk } from './convert/blocks.ts'
 import type { InputPart, NeutralMessage, NeutralRequest } from './convert/request.ts'
 import { accountScope, replayOutput, sessionCacheKey, type ReplayContext } from './convert/replay.ts'
-import type { ChatGptCredential } from './auth/credential.ts'
+import { canSpendPlan, type UsableChatGptCredential } from './auth/credential.ts'
 import { RESOURCE } from './auth/protocol.ts'
 import type { ResponsesEvent } from './api/events.ts'
 import { describableModels, describeModel, effortLabel, type DescribedModel, type ListedModel } from './models/describe.ts'
@@ -227,13 +227,12 @@ export function toNeutralRequest(request: HarnessRequest, scope?: string): Neutr
 }
 
 /**
- * Run one authenticated call, renewing the grant once if the endpoint refuses it.
+ * Run one authenticated call, renewing once only for an explicit expired token.
  *
  * A stored token can be refused while it still looks valid locally: the endpoint
  * answers `token_expired` for a grant it invalidated server-side, and authorization
- * can change under a live session — an account upgrade, a workspace switch. A
- * local clock comparison cannot see either, so the endpoint's refusal is what
- * triggers a renewal, and the call is attempted twice at most.
+ * can change under a live session. Policy denials and missing permission cannot
+ * be fixed by refreshing and must preserve the original diagnostic.
  *
  * @param usable - mints a token from the stored grant, refreshing if it looks stale.
  * @param renew - exchanges the grant for a new one regardless of local expiry.
@@ -242,9 +241,9 @@ export function toNeutralRequest(request: HarnessRequest, scope?: string): Neutr
  * @throws the second attempt's failure, or the first one when a renewal was not the answer.
  */
 async function withFreshGrant<T>(
-  usable: () => Promise<ChatGptCredential>,
-  renew: () => Promise<ChatGptCredential>,
-  call: (credential: ChatGptCredential) => Promise<T>,
+  usable: () => Promise<UsableChatGptCredential>,
+  renew: (credential: UsableChatGptCredential) => Promise<UsableChatGptCredential>,
+  call: (credential: UsableChatGptCredential) => Promise<T>,
 ): Promise<T> {
   const credential = await usable()
   try {
@@ -252,8 +251,9 @@ async function withFreshGrant<T>(
   } catch (error) {
     // Only an authentication refusal is worth a renewal; anything else would
     // spend a refresh token to be told the same thing again.
-    if (!isCodedError(error) || (error.status !== 401 && error.status !== 403)) throw error
-    const renewed = await renew()
+    if (!isCodedError(error) || error.status !== 401
+      || !['token_expired', 'access_token_expired'].includes(error.code)) throw error
+    const renewed = await renew(credential)
     return await call(renewed)
   }
 }
@@ -280,7 +280,8 @@ function credentialFailure(auth: ChatGptAuth, error: unknown): CodedError {
   if (error instanceof RefreshRefusedError) {
     return error.terminal
       ? coded(`the ChatGPT grant was refused and needs a new sign-in: ${message}`, 'chatgpt_not_signed_in')
-      : coded(`the ChatGPT grant could not be renewed right now: ${message}`, 'TRANSPORT')
+      : coded(`the ChatGPT grant could not be renewed right now: ${message}`,
+        error.status === undefined || error.status >= 500 ? 'TRANSPORT' : error.errorCode ?? 'chatgpt_refresh_failed')
   }
   return isTransportFailure(message)
     ? coded(`the ChatGPT request could not reach the service: ${message}`, 'TRANSPORT')
@@ -350,7 +351,7 @@ export class ChatGptAdapter {
   private readonly now: () => number
   private readonly onListingRecovered: (() => void) | undefined
   private readonly resolveAttachments: (() => unknown) | undefined
-  private listing: { at: number, models: DescribedModel[] } | undefined
+  private listing: { at: number, namespace: string, models: DescribedModel[] } | undefined
   /** Whether the most recent listing attempt failed, so the next success can announce it. */
   private listingFailed = false
 
@@ -394,21 +395,29 @@ export class ChatGptAdapter {
    * @returns the describable models.
    */
   async listModels(): Promise<readonly DescribedModel[]> {
+    const active = this.auth.active()
+    // Check permission before the cache: a saved catalog never authorizes a
+    // revoked, signed-out or identity-only connection.
+    if (active === undefined || !canSpendPlan(active)) {
+      this.forgetListing()
+      return []
+    }
+    const namespace = active.replayNamespace
     const cached = this.listing
-    if (cached !== undefined && this.now() - cached.at < LISTING_TTL_MS) return cached.models
-    // No account is an empty roster, not a failure: the route exists and is
-    // waiting for a sign-in, and a throwing listing would make the selector
-    // unusable before the first one.
-    if (this.auth.active() === undefined) return []
+    if (cached !== undefined && cached.namespace === namespace
+      && this.now() - cached.at < LISTING_TTL_MS) return cached.models
     let listed: ListedModel[]
     try {
       listed = await withFreshGrant(
         () => this.auth.usable(),
-        () => this.auth.renew(),
-        credential => listModels(credential.accessToken, {
-          ...this.baseUrl === undefined ? {} : { baseUrl: this.baseUrl },
-          ...this.fetch === undefined ? {} : { fetch: this.fetch },
-        }),
+        credential => this.auth.renew(undefined, credential.replayNamespace),
+        credential => {
+          this.assertCurrent(credential)
+          return listModels(credential.accessToken, {
+            ...this.baseUrl === undefined ? {} : { baseUrl: this.baseUrl },
+            ...this.fetch === undefined ? {} : { fetch: this.fetch },
+          })
+        },
       )
     } catch (error) {
       this.listingFailed = true
@@ -418,8 +427,12 @@ export class ChatGptAdapter {
       // card stop claiming a dead grant is still signed in.
       throw codedCredentialFailure(this.auth, error)
     }
+    // A slow result from a previous connection must not repopulate its cache
+    // after the user has switched accounts or completed reauthorization.
+    const current = this.auth.active()
+    if (namespace === undefined || current?.replayNamespace !== namespace || !canSpendPlan(current)) return []
     const models = this.rosterOf(listed)
-    this.listing = { at: this.now(), models }
+    this.listing = { at: this.now(), namespace, models }
     if (this.listingFailed) {
       this.listingFailed = false
       // The model selector can cache a provider failure, and its Retry may read
@@ -432,6 +445,16 @@ export class ChatGptAdapter {
       }
     }
     return models
+  }
+
+  private assertCurrent(credential: UsableChatGptCredential): void {
+    const current = this.auth.active()
+    if (current?.replayNamespace !== credential.replayNamespace) {
+      throw coded('the active ChatGPT connection changed; retry the request', 'chatgpt_connection_changed')
+    }
+    if (current === undefined || !canSpendPlan(current)) {
+      throw coded('ChatGPT plan usage is not authorized for this connection', 'chatgpt_plan_usage_denied')
+    }
   }
 
   /**
@@ -554,6 +577,9 @@ export class ChatGptAdapter {
    */
   async *stream(provider: string, request: HarnessRequest): AsyncGenerator<AdapterChunk, void, undefined> {
     void provider
+    // Capture before image/model preparation yields: a turn begun under one
+    // workspace must never silently move to another workspace's allowance.
+    const namespace = this.auth.active()?.replayNamespace
     let translator: BlockTranslator
     let events: AsyncGenerator<ResponsesEvent, void, undefined>
     let primed: IteratorResult<ResponsesEvent>
@@ -563,15 +589,19 @@ export class ChatGptAdapter {
         ...this.resolveAttachments === undefined ? {} : { resolveAttachments: this.resolveAttachments },
       })
       assertNotAborted(request.signal)
+      if (this.auth.active()?.replayNamespace !== namespace) {
+        throw coded('the active ChatGPT connection changed; retry the request', 'chatgpt_connection_changed')
+      }
       ;({ events, primed, translator } = await withFreshGrant(
         () => this.auth.usable(request.signal),
-        () => this.auth.renew(request.signal),
+        credential => this.auth.renew(request.signal, credential.replayNamespace),
         // A generator is lazy, so a refused token would not surface until the
         // first read. Reading one step inside the retry is what lets the refusal
         // be answered here, before the caller has seen anything — and the event
         // that read produced is carried out, not discarded.
         async (credential) => {
           assertNotAborted(request.signal)
+          this.assertCurrent(credential)
           const scope = accountScope(this.baseUrl ?? RESOURCE, credential)
           const translator = new BlockTranslator(scope === undefined ? undefined : { provider: request.provider, model: request.model, scope })
           const variant = ultrafastVariant(request.model)

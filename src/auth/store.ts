@@ -8,11 +8,10 @@
  * logged, echoed into an error, or exposed over the plugin's remote surface —
  * the UI sees account facts, never a bearer token.
  *
- * Grants are keyed by the account subject rather than by installation, because
- * one installation can legitimately hold several ChatGPT accounts (work and
- * personal) and each has its own issued client id, its own refresh token, and
- * its own plan. Keying by subject is what lets an account be switched without
- * discarding the other.
+ * Local connection keys identify a verified subject AND issued client. One
+ * subject can have both personal and Business registrations; neither the email
+ * nor the subject alone identifies a workspace. Existing local keys are kept
+ * when loading an older document.
  *
  * @module dsh-plugin-chatgpt-subscription/auth/store
  */
@@ -28,9 +27,9 @@ export interface ChatGptStoreDocument {
   version: 1
   /** The stable `urn:uuid:` host id this installation registers as. */
   hostId: string
-  /** Grants by account subject. */
+  /** Grants by local connection key. */
   accounts: Record<string, ChatGptCredential>
-  /** The subject whose grant the request path uses; absent when no account is active. */
+  /** The selected local connection key; it may retain a signed-out registration. */
   active?: string
   /**
    * The issued client each account registered, kept after signing out.
@@ -49,8 +48,12 @@ export interface ChatGptStoreDocument {
 export interface ChatGptRegistration {
   /** The issued `oaiapp_…` id this account registered. */
   clientId: string
+  /** Validated OIDC identity, never inferred from the local key or email. */
+  subject?: string
   /** The account's email, used as `login_hint` on a later sign-in. */
   email?: string
+  /** Display-only plan label to distinguish saved connections. */
+  planType?: string
   /** When this registration was last confirmed, for choosing the most recent. */
   at: number
 }
@@ -112,6 +115,8 @@ function registrationsOf(value: unknown): Record<string, ChatGptRegistration> {
       clientId: candidate.clientId,
       at: typeof candidate.at === 'number' ? candidate.at : 0,
       ...typeof candidate.email === 'string' ? { email: candidate.email } : {},
+      ...typeof candidate.subject === 'string' && candidate.subject.trim().length > 0 ? { subject: candidate.subject } : {},
+      ...typeof candidate.planType === 'string' ? { planType: candidate.planType } : {},
     }
   }
   return kept

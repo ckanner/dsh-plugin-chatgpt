@@ -74,6 +74,23 @@ async function signedIn(revocationEndpoint: string): Promise<{ auth: ChatGptAuth
 }
 
 describe('revokeGrant', () => {
+  it('signs out a tokenless identity without contacting discovery or revocation', async () => {
+    let requests = 0
+    const { accessToken: _access, refreshToken: _refresh, expiresAt: _expiry, ...identity } = GRANT
+    const result = await revokeGrant({ ...identity, scopes: ['openid'] }, { fetch: async () => {
+      requests += 1; throw new Error('no tokens to revoke')
+    } })
+    assert.equal(result.confirmed, true)
+    assert.equal(requests, 0)
+  })
+
+  it('does not invent remote revocation for an access-only grant', async () => {
+    const { refreshToken: _refresh, ...accessOnly } = GRANT
+    const result = await revokeGrant(accessOnly, { fetch: async () => { throw new Error('no refresh token to revoke') } })
+    assert.equal(result.confirmed, false)
+    assert.match(result.reason ?? '', /ChatGPT Settings/)
+  })
+
   it('posts the refresh token with the issued client id', async () => {
     const endpoint = await revocationServer(() => ({ status: 200 }))
 
@@ -107,7 +124,7 @@ describe('revokeGrant', () => {
   it('does not repeat a refusal of the request itself', async () => {
     // Repeating it would produce the same answer, and the caller needs to know
     // the grant may still be live rather than wait on retries.
-    const endpoint = await revocationServer(() => ({ status: 400, body: 'invalid_request' }))
+    const endpoint = await revocationServer(() => ({ status: 400, body: JSON.stringify({ error: 'invalid_request' }) }))
 
     const result = await revokeGrant(GRANT, { revocationEndpoint: endpoint.url })
 
@@ -154,7 +171,7 @@ describe('ChatGptAuth revocation', () => {
     // The user asked to sign out, so they are signed out here regardless — the
     // outcome says which of the two things happened.
     assert.equal(auth.status().signedIn, false)
-    assert.deepEqual(auth.status().accounts, [])
+    assert.equal(auth.status().accounts.every(entry => !entry.signedIn), true)
   })
 
   it('clears the credential after a confirmed revocation', async () => {
