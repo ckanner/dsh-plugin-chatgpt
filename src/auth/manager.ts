@@ -22,7 +22,7 @@ import { refreshCredential, RefreshRefusedError } from './refresh.ts'
 import {
   emptyDocument, readDocument, writeDocument, type ChatGptStoreDocument,
 } from './store.ts'
-import { canSpendPlan, isFresh, isReplayNamespace, type ChatGptCredential } from './credential.ts'
+import { canSpendPlan, isFresh, isReplayNamespace, type ChatGptCredential, type UsableChatGptCredential } from './credential.ts'
 import type { ChatGptRegistration } from './store.ts'
 import { revokeGrant, type RevocationResult, type RevokeOptions } from './revoke.ts'
 
@@ -38,8 +38,14 @@ export interface ChatGptStatus {
   plan?: string
   /** When the active access token stops being usable, epoch milliseconds. */
   expiresAt?: number
-  /** Local account keys (normally ID-token subjects), never used as replay identities. */
-  accounts: { subject: string, email?: string, active: boolean }[]
+  /** Local connection keys, including signed-out registrations; never replay identities. */
+  accounts: { subject: string, email?: string, plan?: string, signedIn: boolean, active: boolean }[]
+}
+
+/** Distinguish reusing a registration from explicitly requesting a new workspace. */
+export interface ChatGptBeginOptions {
+  mode?: 'reconnect' | 'add-workspace' | 'enable-plan'
+  accountKey?: string
 }
 
 /** Options for {@link ChatGptAuth}. */
@@ -54,6 +60,7 @@ export interface ChatGptAuthOptions {
   endpoints?: {
     authorizeUrl?: string
     tokenUrl?: string
+    jwksUrl?: string
     preferredPort?: number
     /** Override the revocation endpoint. */
     revocationEndpoint?: string
@@ -72,6 +79,8 @@ export class ChatGptAuth {
   private document: ChatGptStoreDocument | undefined
   private loaded = false
   private readonly refreshing = new Map<string, Promise<ChatGptCredential>>()
+  private readonly ending = new Set<string>()
+  private readonly revoking = new Map<string, Promise<RevocationResult>>()
 
   /**
    * @param options - where state lives and what to call this app.
@@ -93,16 +102,31 @@ export class ChatGptAuth {
       this.loaded = true
       if (this.document !== undefined) {
         const accounts = { ...this.document.accounts }
+        const registrations = { ...this.document.registrations }
         let changed = false
         for (const [key, credential] of Object.entries(accounts)) {
           if (credential === null || typeof credential !== 'object') continue
-          if (isReplayNamespace(credential.replayNamespace)) continue
-          accounts[key] = { ...credential, replayNamespace: randomUUID() }
-          changed = true
+          if (!isReplayNamespace(credential.replayNamespace)) {
+            accounts[key] = { ...credential, replayNamespace: randomUUID() }
+            changed = true
+          }
+          // Preserve legacy keys, but never interpret a key or email as an OIDC
+          // subject. Only copy identity facts already held by the credential.
+          const registration: ChatGptRegistration = {
+            clientId: credential.clientId,
+            at: registrations[key]?.at ?? credential.savedAt,
+            ...credential.subject === undefined ? {} : { subject: credential.subject },
+            ...credential.email === undefined ? {} : { email: credential.email },
+            ...credential.planType === undefined ? {} : { planType: credential.planType },
+          }
+          if (JSON.stringify(registrations[key]) !== JSON.stringify(registration)) {
+            registrations[key] = registration
+            changed = true
+          }
         }
         // Old subject values may have been fabricated by adopt(). Do not use
         // them to recover an identity: assign a fresh local authorization scope.
-        if (changed) this.save({ ...this.document, accounts })
+        if (changed) this.save({ ...this.document, accounts, registrations })
       }
     }
     return this.document ?? emptyDocument(this.hostId())
@@ -135,13 +159,38 @@ export class ChatGptAuth {
    * @returns the usable credential.
    * @throws {RefreshRefusedError} when the grant can no longer be refreshed.
    */
-  async usable(signal?: AbortSignal): Promise<ChatGptCredential> {
+  async usable(signal?: AbortSignal): Promise<UsableChatGptCredential> {
     const current = this.active()
     if (current === undefined) {
       throw new Error('no ChatGPT account is signed in; run a sign-in first')
     }
-    if (isFresh(current)) return current
-    return this.rotate(current, signal)
+    this.requirePlan(current)
+    if (isFresh(current)) return this.requireAccess(current)
+    return this.requireAccess(await this.rotate(current, signal))
+  }
+
+  /** Identity is not permission to call either models or inference. */
+  private requirePlan(credential: ChatGptCredential): void {
+    if (credential.replayNamespace !== undefined && this.ending.has(credential.replayNamespace)) {
+      throw Object.assign(new Error('this ChatGPT connection is signing out'), { code: 'chatgpt_connection_closing' })
+    }
+    if (!canSpendPlan(credential)) {
+      throw Object.assign(new Error('ChatGPT plan usage is not authorized for this connection; choose Enable ChatGPT plan in settings'), {
+        code: 'chatgpt_plan_usage_denied',
+      })
+    }
+  }
+
+  /** Check again after refresh: a rotated grant can have fewer permissions. */
+  private requireAccess(credential: ChatGptCredential): UsableChatGptCredential {
+    this.requirePlan(credential)
+    if (typeof credential.accessToken !== 'string' || credential.accessToken.length === 0
+      || typeof credential.expiresAt !== 'number' || !Number.isFinite(credential.expiresAt)) {
+      throw Object.assign(new Error('this ChatGPT connection has no usable access token; sign in again'), {
+        code: 'chatgpt_not_signed_in',
+      })
+    }
+    return credential as UsableChatGptCredential
   }
 
   /**
@@ -177,12 +226,18 @@ export class ChatGptAuth {
    * @param signal - cancellation for the exchange.
    * @returns the rotated credential.
    */
-  async renew(signal?: AbortSignal): Promise<ChatGptCredential> {
+  async renew(signal?: AbortSignal, expectedNamespace?: string): Promise<UsableChatGptCredential> {
     const current = this.active()
     if (current === undefined) {
       throw new Error('no ChatGPT account is signed in; run a sign-in first')
     }
-    return this.rotate(current, signal)
+    if (expectedNamespace !== undefined && current.replayNamespace !== expectedNamespace) {
+      throw Object.assign(new Error('the active ChatGPT connection changed; retry the request'), {
+        code: 'chatgpt_connection_changed',
+      })
+    }
+    this.requirePlan(current)
+    return this.requireAccess(await this.rotate(current, signal))
   }
 
   /** Refresh under the single-flight promise and persist the rotation. */
@@ -190,11 +245,25 @@ export class ChatGptAuth {
     const key = Object.entries(this.load().accounts)
       .find(([, stored]) => stored.replayNamespace === current.replayNamespace)?.[0]
     if (key === undefined) throw new Error('the authorization was removed before refresh')
-    const rotated = await refreshCredential(current, {
-      ...this.options.fetch === undefined ? {} : { fetch: this.options.fetch },
-      ...this.options.endpoints?.tokenUrl === undefined ? {} : { tokenUrl: this.options.endpoints.tokenUrl },
-      ...signal === undefined ? {} : { signal },
-    })
+    let rotated: ChatGptCredential
+    try {
+      rotated = await refreshCredential(current, {
+        ...this.options.fetch === undefined ? {} : { fetch: this.options.fetch },
+        ...this.options.endpoints?.tokenUrl === undefined ? {} : { tokenUrl: this.options.endpoints.tokenUrl },
+        ...signal === undefined ? {} : { signal },
+      })
+    } catch (error) {
+      const document = this.load()
+      if (error instanceof RefreshRefusedError && error.terminal
+        && document.accounts[key]?.replayNamespace === current.replayNamespace) {
+        const accounts = { ...document.accounts }
+        delete accounts[key]
+        // Keep the selected registration and verified identity for reconnecting,
+        // without retaining a refresh token the server has invalidated.
+        this.save({ ...document, accounts })
+      }
+      throw error
+    }
     const document = this.load()
     if (document.accounts[key]?.replayNamespace !== current.replayNamespace) {
       throw new Error('the authorization changed or was removed during refresh')
@@ -206,22 +275,17 @@ export class ChatGptAuth {
   }
 
   /**
-   * Begin a sign-in. A registration already stored for this installation is
-   * reused, which is what keeps the issued client id stable across sign-ins.
-   *
-   * @returns the attempt, already listening for its callback.
-   */
-  /**
    * The registration to reuse when no credential is active.
    *
    * With one account this is that account's client, so signing out and back in
    * returns to the same registration instead of registering a second client. With
-   * several, the most recently confirmed one is offered and the browser's account
-   * selector still decides; the returned ID token is validated against the client
-   * the attempt used, as always.
+   * several, prefer the selected registration, then the most recently confirmed
+   * one. Reauthorization cannot change the workspace bound to that client.
    */
   private retainedRegistration(): ChatGptRegistration | undefined {
     const registrations = this.load().registrations ?? {}
+    const selected = this.load().active
+    if (selected !== undefined && registrations[selected] !== undefined) return registrations[selected]
     let best: ChatGptRegistration | undefined
     for (const registration of Object.values(registrations)) {
       if (best === undefined || registration.at > best.at) best = registration
@@ -229,28 +293,49 @@ export class ChatGptAuth {
     return best
   }
 
-  async begin(): Promise<SignInAttempt> {
-    const stored = this.active()
-    const retained = stored === undefined ? this.retainedRegistration() : undefined
-    const existing = stored ?? (retained === undefined ? undefined : {
-      clientId: retained.clientId,
-      email: retained.email,
+  /** A successful callback already created a client, even if exchange later fails. */
+  private retainIssuedClient(clientId: string): void {
+    const document = this.load()
+    if (Object.values(document.registrations ?? {}).some(entry => entry.clientId === clientId)) return
+    const key = `account-${randomUUID()}`
+    this.save({
+      ...document,
+      registrations: { ...document.registrations, [key]: { clientId, at: Date.now() } },
     })
+  }
+
+  /** Open an isolated attempt; only adoption after validation changes the active connection. */
+  async begin(options: ChatGptBeginOptions = {}): Promise<SignInAttempt> {
+    const mode = options.mode ?? 'reconnect'
+    if (!['reconnect', 'add-workspace', 'enable-plan'].includes(mode)) throw new Error('unknown ChatGPT sign-in action')
+    if (mode === 'add-workspace' && options.accountKey !== undefined) {
+      throw new Error('adding a workspace cannot reuse an existing connection')
+    }
+    const document = this.load()
+    const existing = mode === 'add-workspace' ? undefined
+      : options.accountKey === undefined ? this.active() ?? this.retainedRegistration()
+        : document.accounts[options.accountKey] ?? document.registrations?.[options.accountKey]
+    if (options.accountKey !== undefined && existing === undefined) throw new Error('the selected ChatGPT connection no longer exists')
+    if (mode === 'enable-plan' && existing === undefined) throw new Error('sign in before enabling ChatGPT plan usage')
     const attemptOptions: SignInOptions = {
       ...this.options.fetch === undefined ? {} : { fetch: this.options.fetch },
       agentHostId: this.hostId(),
       agentNameHint: this.options.agentNameHint,
+      onRegistration: clientId => { this.retainIssuedClient(clientId) },
       ...this.options.endpoints?.authorizeUrl === undefined ? {} : { authorizeUrl: this.options.endpoints.authorizeUrl },
       ...this.options.endpoints?.tokenUrl === undefined ? {} : { tokenUrl: this.options.endpoints.tokenUrl },
+      ...this.options.endpoints?.jwksUrl === undefined ? {} : { jwksUrl: this.options.endpoints.jwksUrl },
       ...this.options.endpoints?.preferredPort === undefined ? {} : { preferredPort: this.options.endpoints.preferredPort },
       // A previously issued client id skips registration entirely, which is the
       // documented path for a returning account on the same installation.
       ...existing === undefined ? {} : {
         registration: {
           clientId: existing.clientId,
+          ...existing.subject === undefined ? {} : { subject: existing.subject },
           ...existing.email === undefined ? {} : { loginHint: existing.email },
         },
       },
+      ...mode === 'enable-plan' ? { promptConsent: true } : {},
     }
     return beginSignIn(attemptOptions)
   }
@@ -265,7 +350,14 @@ export class ChatGptAuth {
     const document = this.load()
     const { subject, replayNamespace: _suppliedNamespace, ...rest } = credential
     const identity = typeof subject === 'string' && subject.trim().length > 0 ? subject : undefined
-    const key = identity ?? `account-${randomUUID()}`
+    // A subject can belong to several workspaces. Match the verified identity
+    // AND issued client, preserving legacy local keys without overwriting peers.
+    const existing = identity === undefined ? undefined : Object.entries(document.accounts)
+      .find(([, entry]) => entry.subject === identity && entry.clientId === credential.clientId)?.[0]
+    const retained = identity === undefined ? undefined : Object.entries(document.registrations ?? {})
+      .find(([key, entry]) => entry.clientId === credential.clientId
+        && (entry.subject === identity || (entry.subject === undefined && document.accounts[key]?.subject === undefined)))?.[0]
+    const key = existing ?? retained ?? `account-${randomUUID()}`
     const stored: ChatGptCredential = {
       ...rest,
       ...identity === undefined ? {} : { subject: identity },
@@ -280,7 +372,9 @@ export class ChatGptAuth {
         [key]: {
           clientId: credential.clientId,
           at: Date.now(),
+          ...identity === undefined ? {} : { subject: identity },
           ...credential.email === undefined ? {} : { email: credential.email },
+          ...credential.planType === undefined ? {} : { planType: credential.planType },
         },
       },
       active: key,
@@ -319,7 +413,30 @@ export class ChatGptAuth {
       this.signOut(target)
       return { confirmed: false, reason: `no stored ChatGPT account is filed under ${target}` }
     }
-    const result = await revokeGrant(credential, {
+    const namespace = credential.replayNamespace
+    if (namespace === undefined) throw new Error('the stored credential has no replay namespace')
+    const pending = this.revoking.get(namespace)
+    if (pending !== undefined) return pending
+    this.ending.add(namespace)
+    const revocation = this.runRevoke(target, credential, options).finally(() => {
+      this.ending.delete(namespace)
+      this.revoking.delete(namespace)
+    })
+    this.revoking.set(namespace, revocation)
+    return revocation
+  }
+
+  private async runRevoke(target: string, credential: ChatGptCredential, options: RevokeOptions): Promise<RevocationResult> {
+    const namespace = credential.replayNamespace as string
+    let latest = credential
+    try {
+      // A rotating refresh may already have consumed the old token. Wait for it
+      // and revoke its replacement while all new calls on this grant are stopped.
+      latest = await (this.refreshing.get(namespace) ?? Promise.resolve(credential))
+    } catch {
+      // A refused refresh leaves the previous token available for revocation.
+    }
+    const result = await revokeGrant(latest, {
       ...this.options.fetch === undefined ? {} : { fetch: this.options.fetch },
       ...this.options.endpoints?.revocationEndpoint === undefined
         ? {}
@@ -329,7 +446,9 @@ export class ChatGptAuth {
         : { discoveryUrl: this.options.endpoints.discoveryUrl },
       ...options,
     })
-    this.signOut(target)
+    // A new sign-in can legitimately replace this local key during revocation.
+    // The old session's completion must not remove the newly validated grant.
+    if (this.load().accounts[target]?.replayNamespace === namespace) this.signOut(target)
     return result
   }
 
@@ -360,16 +479,18 @@ export class ChatGptAuth {
   status(): ChatGptStatus {
     const document = this.load()
     const active = this.active()
-    const entries = Object.entries(document.accounts)
+    const entries = Object.entries({ ...document.registrations, ...document.accounts })
     return {
       signedIn: active !== undefined && canSpendPlan(active),
       planUsageDenied: active !== undefined && !canSpendPlan(active),
       ...active?.email === undefined ? {} : { email: active.email },
       ...active?.planType === undefined ? {} : { plan: active.planType },
-      ...active === undefined ? {} : { expiresAt: active.expiresAt },
+      ...active?.expiresAt === undefined ? {} : { expiresAt: active.expiresAt },
       accounts: entries.map(([subject, credential]) => ({
         subject,
         ...credential.email === undefined ? {} : { email: credential.email },
+        ...credential.planType === undefined ? {} : { plan: credential.planType },
+        signedIn: document.accounts[subject] !== undefined,
         active: subject === document.active,
       })),
     }

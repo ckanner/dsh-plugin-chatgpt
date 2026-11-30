@@ -31,6 +31,10 @@ const chinesePath = join(here, '..', 'docs', 'README.zh.md')
 
 /** Chinese text for each English line that carries prose, keyed exactly. */
 const LINE_TRANSLATIONS = {
+  "If sign-in succeeds but plan usage is disabled, choose **Enable ChatGPT plan** to review consent for that connection. Normal sign-in does not force that consent screen. Requests stay blocked until OpenAI actually grants plan permission. A Business administrator must allow the specific app, and workspace/member limits still apply; [OpenAI's Business instructions](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites) explain these controls.":
+    "若登录成功但套餐使用未启用，选择 **Enable ChatGPT plan**，为当前连接重新确认授权。普通登录不会强制显示该授权页。在 OpenAI 实际授予套餐使用权限前，插件会阻止请求。Business 管理员须允许这个具体应用，且工作空间和成员限额仍然生效；[OpenAI 的 Business 说明](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites)介绍了这些设置。",
+  "Signing out clears the selected connection's tokens and attempts to revoke its renewable session when one exists. The card reports when remote revocation could not be confirmed. The saved registration remains available for reconnecting.":
+    "退出会清除选中连接的 token；若存在可续期会话，会先尝试撤销它。未能确认远端撤销时，卡片会如实报告。已保存的注册仍可用于重新连接。",
   "English | [中文](docs/README.zh.md)":
     "[English](../README.md) | 中文",
   "Adds one DeepSeek Harness provider route, `chatgpt`, that answers model calls from a signed-in ChatGPT subscription rather than an API key. Signing in uses OpenAI's published *Sign in with ChatGPT* flow, so the account's own plan pays for inference. The route is named `chatgpt` and not `openai` because the built-in pi-ai plugin already owns that name. Models, their context windows, and their reasoning levels come from your account's own listing, so the roster follows your plan rather than a hard-coded list.":
@@ -73,16 +77,16 @@ const LINE_TRANSLATIONS = {
     "没有声明 `dsh.bundle` 的包不会激活任何层，`dsh plugin` 只会给出警告。",
   "### Sign in":
     "### 登录",
-  "Open **Settings → Models**. The plugin owns a **ChatGPT** row, and the card on that row offers **Sign in with ChatGPT**. The card shows the authorization URL and selects it for copying, accepts the final redirect URL pasted back when the browser cannot reach the loopback address, and afterwards reports the account — its plan, the token's next refresh, and how many models it offers — with a **Sign out** button. No token reaches the page.":
-    "打开**设置 → 模型**。本插件拥有一行 **ChatGPT**，该行的卡片提供 **Sign in with ChatGPT**。卡片会显示授权 URL 并支持选中复制；当浏览器无法访问回环地址时，可以粘贴最终的回调 URL；完成后卡片报告该账号——套餐、token 下次刷新时间、以及它提供多少个模型——并提供 **Sign out** 按钮。任何 token 都不会到达页面。",
-  "Signing out revokes the renewable session at the authorization server before clearing it locally, and says so when the server did not confirm.":
-    "退出登录会先在授权服务器撤销可再生会话，再清除本地凭据；若服务器未能确认，卡片会如实说明。",
+  "Open **Settings → Models** and expand the **ChatGPT** card. Choose **Sign in with ChatGPT**, open its authorization URL in your browser, and finish there. If the browser cannot reach the loopback callback, paste the final redirect URL into the card. The card reports the active connection, its plan permission, and the model listing. Access, refresh, and ID tokens stay on the DSH host; they are not sent to the settings page.":
+    "打开**设置 → 模型**并展开 **ChatGPT** 卡片。选择 **Sign in with ChatGPT**，在浏览器中打开卡片给出的授权 URL 并完成登录。若浏览器无法访问回环地址，可把最终回调 URL 粘贴回卡片。卡片会显示当前连接、套餐使用权限和模型列表。access token、refresh token 和 ID token 留在 DSH 宿主中，不会发送到设置页面。",
+  "Use **Saved connections** to choose an existing account or workspace: **Use connection** switches to a stored connection, and **Reconnect** signs in again with that registration. **Add account or workspace** starts a separate registration so you can choose a different workspace without signing out of the current connection. A failed or cancelled sign-in keeps the current connection. Each saved registration has a stable label, even when its email matches another one.":
+    "在 **Saved connections** 中选择已有账号或工作空间：**Use connection** 切换到已保存的连接，**Reconnect** 使用该注册重新登录。**Add account or workspace** 会开始独立注册，让你在保留当前连接的同时选择另一个工作空间。登录失败或取消时会保留当前连接。即使邮箱相同，每个已保存注册也有可区分的固定标签。",
   "![The ChatGPT row on the Models page, where the account signs in](assets/screenshot-2-models-page.png)":
     "![模型页上的 ChatGPT 行，账号从这里登录](../assets/screenshot-2-models-page.png)",
-  "A headless harness drives the same session object with no browser at all:":
-    "无头 harness 不需要浏览器，可以直接驱动同一个会话对象：",
-  "The grant is stored owner-only under `stateDir`. `attempt.submit()` rejects a malformed or mismatched value and leaves the attempt open, so a mistyped paste can be corrected.":
-    "授权凭据以仅属主可读的权限存放在 `stateDir` 下。`attempt.submit()` 对格式错误或不匹配的值会拒绝，并让本次尝试保持存活，所以粘贴错了可以改正重试。",
+  "A headless harness can start the same flow from its host process; complete authorization in a browser on your own machine:":
+    "无头 harness 可从宿主进程开始相同流程；在你自己的机器上用浏览器完成授权：",
+  "The connection is stored owner-only under `stateDir`. A full pasted callback must match this attempt's URI and state. Malformed or mismatched input leaves the attempt open so a mistyped paste can be corrected. Treat the authorization and callback URLs as private; paste them only into the plugin, never into an Issue or support transcript.":
+    "连接以仅属主可读的权限保存在 `stateDir` 下。粘贴的完整回调必须匹配本次尝试的 URI 和 state。格式错误或不匹配的输入会让尝试继续保持开放，以便纠正误粘贴。授权 URL 和回调 URL 都应保密，只粘贴到插件中，不要放进 Issue 或支持记录。",
   "## What you get":
     "## 你会得到什么",
   "One provider route, listed in **Settings → Models** like any built-in provider, with the model roster, context windows, and reasoning levels the account is entitled to. Selecting a model there is what puts it in the model selector; no separate picker is involved.":
@@ -175,8 +179,8 @@ const LINE_TRANSLATIONS = {
     "## 已知限制与待办",
   "- **Existing histories remain usable** — older sessions have no encrypted replay state to recover. Their visible messages and tools are replayed in order. Edited, pruned, foreign, malformed, or incompatible replay metadata falls back to visible history without reintroducing discarded content. This integration requires a DSH host supporting `finish.replayState` and `systemPromptUpdate: \"in-history\"`; see [the replay design and validation plan](docs/cache-replay.md).":
     "- **已有历史仍可使用** — 旧会话缺失的加密回放数据无法恢复，但可见消息和工具记录会按顺序回放。对于被编辑、裁剪、来自其他适配器、格式错误或不兼容的元数据，会退回可见历史，避免重新引入已丢弃内容。此集成要求 DSH 宿主支持 `finish.replayState` 和 `systemPromptUpdate: \"in-history\"`；参见[回放设计与验证方案](cache-replay.md)。",
-  "- **One account at a time in the UI** — the host keeps every authorized account separate and can sign one out by subject, but the card shows and switches only the active account, so adding a second one means signing out first.":
-    "- **UI 一次只展示一个账号** — 宿主为每个已授权账号分别保存，并可按 subject 退出其中任一个，但卡片只显示与切换当前账号，因此添加第二个账号需要先退出当前账号。",
+  "- **Plan permission is separate from sign-in** — a verified identity can stay connected without permission to use the ChatGPT plan. Only the returned `chatgpt.tokens.use.direct` scope and usable access credentials enable model requests; the displayed plan name does not. Changing a workspace setting does not automatically update a saved grant. See [Business authorization and safe reproduction](docs/business-authorization.md).":
+    "- **套餐使用权限独立于登录** — 身份验证通过后，即使未获套餐使用权限也可保留连接。只有实际返回的 `chatgpt.tokens.use.direct` scope 和可用的访问凭据才能启用模型请求，显示的套餐名称不参与判断。修改工作空间设置不会自动更新已保存的授权。参见 [Business 授权与安全复现](business-authorization.md)。",
   "- **Images require the host attachment service and a vision model** — user attachments and tool-result images, including PTC/LCU screenshots, are resolved to request-local bytes and sent as Responses image content. Tool results preserve their call ID, text/JSON, image order and error status. Explicit host image offloads remain text; unreadable attachments, unsupported roles/models and raw file blocks fail before inference. See the [content contract and local verification](docs/multimodal-content.md). Local request tests do not certify live image acceptance for a particular subscription account.":
     "- **图片需要宿主附件服务与视觉模型** — 用户附件及工具结果图片（包括 PTC/LCU 截图）会被解析为本次请求的字节，并作为 Responses 图片内容发送。工具结果保留 call ID、文本/JSON、图片顺序及错误状态。宿主明确 offload 的图片仍表示为文本；不可读取的附件、不支持的角色/模型及原始文件块会在推理请求前失败。参见[内容契约与本地验证](multimodal-content.md)。本地请求测试不认证某个订阅账号的在线图片接收能力。",
   "- **The plan-usage route is in preview** — computer use, Code Interpreter, file search, hosted MCP, image generation, and `tool_search` are refused upstream regardless of what this plugin sends, and `multi_agent`, `temperature`, and `max_output_tokens` are among fifteen fields that must be omitted.":
@@ -199,8 +203,8 @@ const LINE_TRANSLATIONS = {
     "- **登录后会向浏览器通告新的模型清单** — 模型选择器会缓存宿主 catalog，只在宿主声明有变化时重载，因此在登录时把空清单填满的插件必须发布 `llm/adapters-updated`。否则模型确实在服务，却永远不会出现在选择器里——看起来就像 provider 坏了。账号卡片会报告该账号提供多少个模型，或说明清单为何读不到。",
   "- **Cache statistics are measured, not predicted** — the percentage is `cacheReadTokens / (inputTokens + cacheReadTokens + cacheWriteTokens)` using provider-reported counters. Earlier versions reordered tool history and dropped native reasoning; their low hit rates do not establish an inherent SIWC limit. Prefix-preservation tests do not measure live cache hits. Compare fixed-model, fixed-effort runs after warm-up, recording cache reads/writes, total input, latency, and quota impact.":
     "- **缓存统计来自实测，不作预测** — 百分比按服务端计数计算为 `cacheReadTokens / (inputTokens + cacheReadTokens + cacheWriteTokens)`。旧版本曾重排工具历史并丢弃原生推理，其低命中率不能证明 SIWC 存在固有上限。前缀保持测试不等于线上命中率测试；应固定模型与推理级别，预热后比较缓存读写、总输入、延迟和额度影响。",
-  "- **Each installation registers its own client** — ChatGPT settings lists one app row per registration, named by `agent_name_hint`, and this plugin keeps the account/client mapping after signing out so the next sign-in on the same installation reuses its row instead of adding another. A second state directory is a second installation to OpenAI, and registers separately; deleting a state directory is what forgets one.":
-    "- **每个安装各自注册一个 client** — ChatGPT 设置里每个注册对应一行应用，名称取自 `agent_name_hint`；本插件在登出后仍保留「账号 ↔ client」的映射，因此同一安装下次登录会复用原来那一行，而不是再添一行。第二个 state 目录对 OpenAI 而言就是第二个安装，会单独注册；删除某个 state 目录即等于忘记那个安装。",
+  "- **Each account/workspace registration keeps its own client** — registrations remain separate even when the verified user identity or email is the same. Reconnecting reuses the selected registration; adding another account or workspace creates a new one. Sign-out keeps the registration mapping and host ID for a later sign-in. Do not delete the state directory to troubleshoot workspace selection.":
+    "- **每个账号/工作空间注册保留独立 client** — 即使已验证的用户身份或邮箱相同，不同注册仍分别保存。重新连接复用选中的注册；添加另一个账号或工作空间则新建注册。退出后保留注册映射和 host ID，供以后登录复用。排查工作空间选择问题时无需删除状态目录。",
   "`dev-types/` holds development-only declarations for the harness's LLM and Cordis seams, transcribed from the harness sources. They are not published and never shipped; the host supplies the real packages as peer dependencies. An end-to-end mount in a real harness remains the authoritative check.":
     "`dev-types/` 存放 Harness 的 LLM 与 Cordis 接缝的开发期声明，转录自 Harness 源码。它们不发布、也从不随包分发；宿主以 peer dependency 的形式提供真实包。在真实 Harness 中做端到端挂载仍然是权威的验证方式。",
   "Regenerate the model catalog when the upstream catalog moves:":

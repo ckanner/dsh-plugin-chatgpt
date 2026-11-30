@@ -538,7 +538,7 @@ describe('ChatGptAdapter', () => {
           refreshToken: 'refresh',
           expiresAt: Date.now() + 3600_000,
           clientId: 'oaiapp_issued',
-          scopes: ['chatgpt.tokens.use.openai'],
+          scopes: ['chatgpt.tokens.use.direct'],
           subject: 'subject-1',
           savedAt: Date.now(),
         },

@@ -55,11 +55,11 @@ describe('ChatGptAuth', () => {
     const subject = auth.adopt(grant())
     const status = auth.status()
 
-    assert.equal(subject, 'subject-1')
+    assert.match(subject, /^account-/)
     assert.equal(status.signedIn, true)
     assert.equal(status.email, 'me@example.com')
     assert.equal(status.plan, 'plus')
-    assert.deepEqual(status.accounts, [{ subject: 'subject-1', email: 'me@example.com', active: true }])
+    assert.deepEqual(status.accounts, [{ subject, email: 'me@example.com', plan: 'plus', signedIn: true, active: true }])
     // Nothing the UI sees carries a bearer token.
     assert.equal(JSON.stringify(status).includes('access'), false)
 
@@ -129,12 +129,12 @@ describe('ChatGptAuth', () => {
   it('switches between stored accounts without discarding either', async () => {
     const dir = await stateDir()
     const auth = new ChatGptAuth({ stateDir: dir, agentNameHint: 'DeepSeek Harness' })
-    auth.adopt(grant({ subject: 'work', email: 'work@example.com' }))
+    const work = auth.adopt(grant({ subject: 'work', email: 'work@example.com' }))
     auth.adopt(grant({ subject: 'home', email: 'home@example.com' }))
 
     assert.equal(auth.status().email, 'home@example.com')
 
-    auth.activate('work')
+    auth.activate(work)
 
     assert.equal(auth.status().email, 'work@example.com')
     assert.equal(auth.status().accounts.length, 2)
@@ -142,12 +142,13 @@ describe('ChatGptAuth', () => {
 
   it('signs one account out and keeps the other', async () => {
     const auth = new ChatGptAuth({ stateDir: await stateDir(), agentNameHint: 'DeepSeek Harness' })
-    auth.adopt(grant({ subject: 'work', email: 'work@example.com' }))
-    auth.adopt(grant({ subject: 'home', email: 'home@example.com' }))
+    const work = auth.adopt(grant({ subject: 'work', email: 'work@example.com' }))
+    const home = auth.adopt(grant({ subject: 'home', email: 'home@example.com' }))
 
-    auth.signOut('home')
+    auth.signOut(home)
 
-    assert.deepEqual(auth.status().accounts.map(entry => entry.subject), ['work'])
+    assert.deepEqual(auth.status().accounts.filter(entry => entry.signedIn).map(entry => entry.subject), [work])
+    assert.equal(auth.status().accounts.find(entry => entry.subject === home)?.signedIn, false)
     assert.equal(auth.status().email, 'work@example.com')
   })
 
@@ -158,7 +159,7 @@ describe('ChatGptAuth', () => {
     // and every registration is another app row in the account's ChatGPT settings.
     const dir = await stateDir()
     const auth = new ChatGptAuth({ stateDir: dir, agentNameHint: 'DeepSeek Harness' })
-    auth.adopt(grant())
+    const key = auth.adopt(grant())
 
     auth.signOut()
 
@@ -166,7 +167,7 @@ describe('ChatGptAuth', () => {
     const document = readDocument(join(dir, 'chatgpt-auth.json'))
     assert.deepEqual(document?.accounts, {})
     assert.deepEqual(document?.registrations, {
-      'subject-1': { clientId: 'oaiapp_issued', email: 'me@example.com', at: document?.registrations?.['subject-1']?.at },
+      [key]: { clientId: 'oaiapp_issued', subject: 'subject-1', email: 'me@example.com', planType: 'plus', at: document?.registrations?.[key]?.at },
     })
   })
 

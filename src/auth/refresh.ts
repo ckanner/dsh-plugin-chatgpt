@@ -18,7 +18,8 @@
  */
 
 import { EXPIRY_MARGIN_MS, RESOURCE, TOKEN_URL } from './protocol.ts'
-import type { ChatGptCredential } from './credential.ts'
+import type { ChatGptCredential, UsableChatGptCredential } from './credential.ts'
+import { endpointError } from './errors.ts'
 
 /** Refresh errors the caller must not retry with the same token. */
 const TERMINAL_CODES = new Set([
@@ -37,15 +38,21 @@ export class RefreshRefusedError extends Error {
 
   /** Whether a new sign-in is required before this account can be used again. */
   readonly terminal: boolean
+  readonly status?: number
+  readonly requestId?: string
+  readonly errorCode?: string
 
   /**
    * @param message - what the endpoint reported.
    * @param terminal - whether a new sign-in is required.
    */
-  constructor(message: string, terminal: boolean) {
+  constructor(message: string, terminal: boolean, details: { status?: number, requestId?: string, code?: string } = {}) {
     super(message)
     this.name = 'RefreshRefusedError'
     this.terminal = terminal
+    if (details.status !== undefined) this.status = details.status
+    if (details.requestId !== undefined) this.requestId = details.requestId
+    if (details.code !== undefined) this.errorCode = details.code
   }
 }
 
@@ -70,7 +77,10 @@ export interface RefreshOptions {
 export async function refreshCredential(
   credential: ChatGptCredential,
   options: RefreshOptions = {},
-): Promise<ChatGptCredential> {
+): Promise<UsableChatGptCredential> {
+  if (typeof credential.refreshToken !== 'string' || credential.refreshToken.length === 0) {
+    throw new RefreshRefusedError('this ChatGPT connection cannot refresh; sign in again', true)
+  }
   const response = await (options.fetch ?? fetch)(options.tokenUrl ?? TOKEN_URL, {
     method: 'POST',
     headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' },
@@ -84,15 +94,20 @@ export async function refreshCredential(
   })
 
   if (!response.ok) {
-    const body = await response.text().catch(() => '')
-    const code = errorCodeOf(body)
-    throw new RefreshRefusedError(
-      `the ChatGPT token refresh was refused (${response.status}): ${body || response.statusText}`,
-      code !== undefined && TERMINAL_CODES.has(code),
-    )
+    const error = await endpointError('refresh', response)
+    throw new RefreshRefusedError(error.message, TERMINAL_CODES.has(error.code), error)
   }
 
-  const token = (await response.json()) as Record<string, unknown>
+  let parsed: unknown
+  try {
+    parsed = await response.json()
+  } catch {
+    throw new RefreshRefusedError('the refresh response is not valid JSON', false)
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new RefreshRefusedError('the refresh response is not a token object', false)
+  }
+  const token = parsed as Record<string, unknown>
   const access = token['access_token']
   const refresh = token['refresh_token']
   const expiresIn = token['expires_in']
@@ -106,9 +121,9 @@ export async function refreshCredential(
   if (typeof expiresIn !== 'number' || !Number.isFinite(expiresIn) || expiresIn <= 0) {
     throw new RefreshRefusedError('the refresh response carries no usable expires_in', false)
   }
-  const scopes = typeof scope === 'string' && scope.trim().length > 0
+  const scopes = typeof scope === 'string'
     ? scope.trim().split(/\s+/).filter(Boolean)
-    : credential.scopes
+    : scope === undefined ? credential.scopes : []
 
   return {
     ...credential,
@@ -118,26 +133,4 @@ export async function refreshCredential(
     scopes,
     savedAt: Date.now(),
   }
-}
-
-/** Pull `error` out of a JSON error body without assuming its shape. */
-function errorCodeOf(body: string): string | undefined {
-  try {
-    const parsed: unknown = JSON.parse(body)
-    if (typeof parsed === 'object' && parsed !== null) {
-      const error = (parsed as Record<string, unknown>)['error']
-      if (typeof error === 'string') return error
-      if (typeof error === 'object' && error !== null) {
-        const code = (error as Record<string, unknown>)['code']
-        if (typeof code === 'string') return code
-        const type = (error as Record<string, unknown>)['type']
-        if (typeof type === 'string') return type
-      }
-      const code = (parsed as Record<string, unknown>)['code']
-      if (typeof code === 'string') return code
-    }
-  } catch {
-    // A non-JSON error body says nothing about the code; the message is enough.
-  }
-  return undefined
 }

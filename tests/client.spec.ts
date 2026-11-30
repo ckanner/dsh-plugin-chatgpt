@@ -68,6 +68,51 @@ async function collect(stream: AsyncGenerator<ResponsesEvent>): Promise<Response
 }
 
 describe('listModels', () => {
+  it('preserves admission detail, stage and request ID without treating text as a code', async () => {
+    await assert.rejects(listModels('secret-access', { fetch: async () => new Response(JSON.stringify({
+      detail: 'This workspace does not allow plan usage',
+    }), { status: 403, headers: { 'openai-request-id': 'req_detail' } }) }), (error: unknown) => {
+      assert.ok(error instanceof ApiError)
+      assert.equal(error.code, 'http_403')
+      assert.equal(error.status, 403)
+      assert.equal(error.stage, 'model_list')
+      assert.equal(error.bodyShape, 'detail')
+      assert.equal(error.requestId, 'req_detail')
+      assert.match(error.message, /This workspace does not allow plan usage/)
+      assert.match(error.message, /HTTP 403.*req_detail/)
+      return true
+    })
+  })
+
+  it('does not copy raw JSON credentials or reflected bearer tokens into diagnostics', async () => {
+    await assert.rejects(listModels('sensitive-access', { fetch: async () => new Response(JSON.stringify({
+      error: { code: 'permission_denied', message: 'Refused Bearer sensitive-access at https://auth.openai.com/path?code=sensitive-code' },
+      refresh_token: 'sensitive-refresh', id_token: 'sensitive-id',
+    }), { status: 403, headers: { 'x-request-id': 'req_safe' } }) }), (error: unknown) => {
+      assert.ok(error instanceof ApiError)
+      assert.equal(error.bodyShape, 'error')
+      assert.equal(error.requestId, 'req_safe')
+      assert.doesNotMatch(JSON.stringify(error) + error.message, /sensitive-(access|refresh|id|code)/)
+      assert.equal(error.code, 'permission_denied')
+      return true
+    })
+  })
+
+  it('handles OAuth string error codes and keeps error.param', async () => {
+    for (const body of [
+      { error: 'access_denied', error_description: 'workspace policy' },
+      { error: { code: 'access_denied', message: 'workspace policy', param: 'model' } },
+    ]) {
+      await assert.rejects(listModels('test-access', { fetch: async () => new Response(JSON.stringify(body), { status: 403 }) }), (error: unknown) => {
+        assert.ok(error instanceof ApiError)
+        assert.equal(error.code, 'access_denied')
+        assert.match(error.message, /workspace policy/)
+        if (typeof body.error === 'object') assert.equal(error.param, 'model')
+        return true
+      })
+    }
+  })
+
   it('sends the bearer token and reads the server\'s order', async () => {
     const endpoint = await stub(() => ({
       status: 200,

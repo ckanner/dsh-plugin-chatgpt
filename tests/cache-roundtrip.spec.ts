@@ -31,11 +31,12 @@ it('preserves the wire prefix through HTTP, streamed output, durable restore and
   await once(server, 'listening')
   const address = server.address()
   assert.ok(address && typeof address !== 'string')
-  let credential: Pick<ChatGptCredential, 'accessToken' | 'clientId' | 'subject' | 'replayNamespace'> = {
+  let credential: Pick<ChatGptCredential, 'accessToken' | 'clientId' | 'subject' | 'replayNamespace' | 'scopes'> = {
     accessToken: 'mock-only', clientId: 'test-client', subject: 'test-subject',
+    scopes: ['chatgpt.tokens.use.direct'],
     replayNamespace: 'cf5a7f74-6069-4dfa-bd1c-df7d2e76f278',
   }
-  const auth = { usable: async () => credential, renew: async () => credential } as unknown as ChatGptAuth
+  const auth = { active: () => credential, usable: async () => credential, renew: async () => credential } as unknown as ChatGptAuth
   const options = { auth, baseUrl: `http://127.0.0.1:${address.port}` }
   const request: HarnessRequest = {
     provider: 'chatgpt', model: 'gpt-6.1-sol', sessionId: 'durable-session', reasoningEffort: 'high',

@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ChatGptSession } from '../src/session.ts'
 import { ChatGptAuth } from '../src/auth/manager.ts'
+import type { ChatGptCredential } from '../src/auth/credential.ts'
+import type { SignInAttempt } from '../src/auth/sign-in.ts'
 import { emptyDocument, writeDocument } from '../src/auth/store.ts'
 import type { ChatGptAdapter } from '../src/adapter.ts'
 import { idTokenClaims, jwt, startTokenServer, waitFor, type TokenServer } from './helpers.ts'
@@ -20,6 +22,7 @@ afterEach(async () => {
 /** A session over a fresh state directory, with a token endpoint and a spy adapter. */
 async function sessionWith(token: TokenServer, revocationEndpoint?: string): Promise<{
   session: ChatGptSession
+  auth: ChatGptAuth
   forgotten: () => number
   announced: () => number
 }> {
@@ -36,11 +39,13 @@ async function sessionWith(token: TokenServer, revocationEndpoint?: string): Pro
     agentNameHint: 'DeepSeek Harness',
     endpoints: {
       tokenUrl: token.url,
+      jwksUrl: token.jwksUrl,
       preferredPort: 0,
       ...revocationEndpoint === undefined ? {} : { revocationEndpoint },
     },
   })
   return {
+    auth,
     session: new ChatGptSession(auth, adapter, { onRosterChanged: () => { announcements += 1 } }),
     forgotten: () => forgotten,
     announced: () => announcements,
@@ -356,5 +361,246 @@ describe('ChatGptSession', () => {
     const status = await session.cancel()
 
     assert.equal(status.pending, undefined)
+  })
+})
+
+/** One stored connection; tokens are local test values, never live credentials. */
+function credential(overrides: Partial<ChatGptCredential> = {}): ChatGptCredential {
+  return {
+    clientId: 'oaiapp_personal',
+    subject: 'one-user',
+    email: 'same@example.com',
+    planType: 'plus',
+    scopes: ['openid', 'chatgpt.tokens.use.direct'],
+    accessToken: 'fixture-access',
+    refreshToken: 'fixture-refresh',
+    expiresAt: Date.now() + 3600_000,
+    savedAt: Date.now(),
+    ...overrides,
+  }
+}
+
+/** A deliberately controllable exchange for testing late results after cancellation. */
+function deferredAttempt(label: string) {
+  let resolveResult!: (value: ChatGptCredential) => void
+  let rejectResult!: (error: Error) => void
+  let cancelled = false
+  const attempt: SignInAttempt = {
+    authorizationUrl: `https://auth.example.test/${label}`,
+    redirectUri: 'http://127.0.0.1:1455/auth/callback',
+    result: new Promise((resolve, reject) => { resolveResult = resolve; rejectResult = reject }),
+    submit: async () => {},
+    // An exchange already running may still finish after its listener closes.
+    cancel: () => { cancelled = true },
+  }
+  return { attempt, resolveResult, rejectResult, cancelled: () => cancelled }
+}
+
+describe('workspace and plan authorization actions', () => {
+  it('opens another workspace without dropping the working connection on cancel or failure', async () => {
+    const token = await startTokenServer({ status: 403, body: { error: 'access_denied' } })
+    tokenServers.push(token.close)
+    const { session, auth, forgotten } = await sessionWith(token)
+    const key = auth.adopt(credential())
+
+    const added = await session.addWorkspace()
+    assert.equal(new URL(added.pending?.url ?? '').searchParams.get('client_id'), 'dynamic_agent_client')
+    assert.equal(added.accounts.find(account => account.active)?.subject, key)
+    const cancelled = await session.cancel()
+    assert.equal(cancelled.pending, undefined)
+    assert.equal(cancelled.error, undefined)
+    assert.equal(auth.active()?.clientId, 'oaiapp_personal')
+
+    const retry = await session.addWorkspace()
+    const params = new URL(retry.pending?.url ?? '').searchParams
+    const refused = await session.submit(`${retry.pending?.redirectUri ?? ''}?code=fixture-code&state=${params.get('state') ?? ''}&client_id=oaiapp_business`)
+    assert.match(refused.error ?? '', /403/)
+    assert.equal(refused.signedIn, true)
+    assert.equal(auth.active()?.clientId, 'oaiapp_personal')
+    assert.equal(forgotten(), 0)
+  })
+
+  it('explicitly requests consent for the active identity-only registration', async () => {
+    const token = await startTokenServer({ body: {} })
+    tokenServers.push(token.close)
+    const { session, auth } = await sessionWith(token)
+    auth.adopt(credential({ clientId: 'oaiapp_business', planType: 'business', scopes: ['openid'] }))
+
+    const opened = await session.enablePlan()
+    const params = new URL(opened.pending?.url ?? '').searchParams
+    assert.equal(params.get('client_id'), 'oaiapp_business')
+    assert.equal(params.get('prompt'), 'consent')
+    assert.ok(params.get('scope')?.split(' ').includes('chatgpt.tokens.use.direct'))
+    assert.equal(opened.planUsageDenied, true)
+    await session.cancel()
+
+    const ordinary = await session.begin()
+    assert.equal(new URL(ordinary.pending?.url ?? '').searchParams.get('prompt'), null)
+    await session.cancel()
+  })
+
+  it('switches a stored connection and reconnects a retained one through its own registration', async () => {
+    const token = await startTokenServer({ body: {} })
+    tokenServers.push(token.close)
+    const { session, auth, forgotten, announced } = await sessionWith(token)
+    const personal = auth.adopt(credential())
+    const business = auth.adopt(credential({ clientId: 'oaiapp_business', planType: 'business' }))
+
+    const switched = await session.activate(personal)
+    assert.equal(switched.accounts.find(account => account.active)?.subject, personal)
+    assert.equal(forgotten(), 1)
+    assert.equal(announced(), 1)
+
+    auth.signOut(business)
+    const retained = await session.status()
+    assert.equal(retained.accounts.find(account => account.subject === business)?.signedIn, false)
+    const reconnecting = await session.reconnect(business)
+    const params = new URL(reconnecting.pending?.url ?? '').searchParams
+    assert.equal(params.get('client_id'), 'oaiapp_business')
+    assert.equal(params.get('prompt'), null)
+    assert.equal(auth.active()?.clientId, 'oaiapp_personal')
+    await session.cancel()
+  })
+
+  it('reports permissions after model listing refreshes them', async () => {
+    const token = await startTokenServer({ body: {} })
+    tokenServers.push(token.close)
+    const { auth } = await sessionWith(token)
+    auth.adopt(credential({ planType: 'business' }))
+    let refreshed = false
+    const adapter = {
+      forgetListing: () => {},
+      listModels: async () => {
+        if (!refreshed) auth.adopt(credential({ planType: 'business', scopes: ['openid'] }))
+        refreshed = true
+        return []
+      },
+    } as unknown as ChatGptAdapter
+
+    const status = await new ChatGptSession(auth, adapter).status()
+    assert.equal(status.signedIn, false)
+    assert.equal(status.planUsageDenied, true)
+    assert.equal(status.needsSignIn, undefined)
+  })
+
+  it('keeps a Business policy refusal in the roster without turning it into a login failure', async () => {
+    const token = await startTokenServer({ body: {} })
+    tokenServers.push(token.close)
+    const { auth } = await sessionWith(token)
+    auth.adopt(credential({ planType: 'business' }))
+    const refusal = Object.assign(new Error('models: HTTP 403; subscription_sharing_user_not_eligible; request ID req_fixture'), {
+      code: 'subscription_sharing_user_not_eligible', status: 403, requestId: 'req_fixture',
+    })
+    const adapter = {
+      forgetListing: () => {},
+      listModels: async () => { throw refusal },
+    } as unknown as ChatGptAdapter
+
+    const status = await new ChatGptSession(auth, adapter).status()
+    assert.equal(status.signedIn, true)
+    assert.equal(status.needsSignIn, undefined)
+    assert.equal(status.error, undefined)
+    assert.equal(status.roster?.error, refusal.message)
+    assert.equal(auth.active()?.clientId, 'oaiapp_personal')
+  })
+
+  it('does not attach an old connection failure to the connection selected while listing', async () => {
+    const token = await startTokenServer({ body: {} })
+    tokenServers.push(token.close)
+    const { auth } = await sessionWith(token)
+    const personal = auth.adopt(credential())
+    const business = auth.adopt(credential({ clientId: 'oaiapp_business', planType: 'business' }))
+    auth.activate(personal)
+    let rejectOld!: (error: Error) => void
+    let requests = 0
+    const adapter = {
+      forgetListing: () => {},
+      listModels: async () => {
+        requests += 1
+        if (requests === 1) return new Promise<[]>( (_resolve, reject) => { rejectOld = reject })
+        return [{ id: 'business-model' }]
+      },
+    } as unknown as ChatGptAdapter
+    const session = new ChatGptSession(auth, adapter)
+
+    const oldStatus = session.status()
+    await session.activate(business)
+    rejectOld(Object.assign(new Error('old connection was refused'), { code: 'chatgpt_not_signed_in' }))
+    const status = await oldStatus
+    assert.equal(status.accounts.find(account => account.active)?.subject, business)
+    assert.equal(status.signedIn, true)
+    assert.equal(status.needsSignIn, undefined)
+    assert.deepEqual(status.roster, { count: 1 })
+  })
+
+  it('does not adopt an exchange that finishes after cancel or account switching', async () => {
+    const token = await startTokenServer({ body: {} })
+    tokenServers.push(token.close)
+    const { session, auth } = await sessionWith(token)
+    const personal = auth.adopt(credential())
+    const business = auth.adopt(credential({ clientId: 'oaiapp_business', planType: 'business' }))
+    const cancelled = deferredAttempt('cancelled')
+    const switched = deferredAttempt('switched')
+    const queue = [cancelled, switched]
+    auth.begin = async () => {
+      const next = queue.shift()
+      assert.ok(next)
+      return next.attempt
+    }
+
+    await session.begin()
+    await session.cancel()
+    cancelled.resolveResult(credential({ clientId: 'oaiapp_cancelled' }))
+    await Promise.resolve()
+    assert.equal(auth.active()?.clientId, 'oaiapp_business')
+
+    await session.begin()
+    await session.activate(personal)
+    switched.resolveResult(credential({ clientId: 'oaiapp_late' }))
+    await Promise.resolve()
+    assert.equal(auth.active()?.clientId, 'oaiapp_personal')
+    assert.equal((await session.status()).accounts.length, 2)
+    assert.notEqual(personal, business)
+  })
+
+  it('ignores an older failure after a newer attempt starts', async () => {
+    const token = await startTokenServer({ body: {} })
+    tokenServers.push(token.close)
+    const { session, auth } = await sessionWith(token)
+    const old = deferredAttempt('old')
+    const next = deferredAttempt('next')
+    const queue = [old, next]
+    auth.begin = async () => {
+      const attempt = queue.shift()
+      assert.ok(attempt)
+      return attempt.attempt
+    }
+
+    await session.begin()
+    await session.begin()
+    old.rejectResult(new Error('an obsolete failure'))
+    await Promise.resolve()
+    const status = await session.status()
+    assert.equal(status.pending?.url, next.attempt.authorizationUrl)
+    assert.equal(status.error, undefined)
+    await session.cancel()
+    next.rejectResult(new Error('cancelled fixture'))
+  })
+
+  it('closes an attempt whose listener finishes opening after cancellation', async () => {
+    const token = await startTokenServer({ body: {} })
+    tokenServers.push(token.close)
+    const { session, auth } = await sessionWith(token)
+    const late = deferredAttempt('opening')
+    let open!: (attempt: SignInAttempt) => void
+    auth.begin = () => new Promise(resolve => { open = resolve })
+
+    const starting = session.begin()
+    await session.cancel()
+    open(late.attempt)
+    const status = await starting
+    assert.equal(status.pending, undefined)
+    assert.equal(late.cancelled(), true)
+    late.rejectResult(new Error('cancelled fixture'))
   })
 })

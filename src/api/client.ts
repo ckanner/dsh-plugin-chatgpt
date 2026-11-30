@@ -38,23 +38,56 @@ export class ApiError extends Error {
 
   /** Whether the account's plan is the thing refusing, so the human is told to check usage. */
   readonly planUsage: boolean
+  readonly requestId?: string
+  readonly stage?: 'model_list' | 'inference'
+  readonly bodyShape?: 'error' | 'detail' | 'object' | 'text' | 'empty'
+  readonly param?: string
 
   /**
    * @param message - what the endpoint reported.
    * @param code - the endpoint's own error code.
    * @param status - HTTP status, when there was one.
    */
-  constructor(message: string, code: string, status?: number) {
-    super(message)
+  constructor(message: string, code: string, status?: number, details: {
+    requestId?: string
+    stage?: 'model_list' | 'inference'
+    bodyShape?: 'error' | 'detail' | 'object' | 'text' | 'empty'
+    param?: string
+  } = {}) {
+    const context = [
+      details.stage,
+      status === undefined ? undefined : `HTTP ${status}`,
+      details.stage === undefined ? undefined : code,
+      details.requestId === undefined ? undefined : `request ID ${details.requestId}`,
+    ].filter(part => part !== undefined).join('; ')
+    super(context.length === 0 ? message : `${message} [${context}]`)
     this.name = 'ApiError'
     this.code = code
     this.planUsage = isPlanUsageCode(code)
     if (status !== undefined) this.status = status
+    if (details.requestId !== undefined) this.requestId = details.requestId
+    if (details.stage !== undefined) this.stage = details.stage
+    if (details.bodyShape !== undefined) this.bodyShape = details.bodyShape
+    if (details.param !== undefined) this.param = details.param
   }
 }
 
+/** Preserve useful diagnostic text without reflecting tokens or whole JSON bodies. */
+function diagnosticText(value: string, accessToken: string): string {
+  return (accessToken.length === 0 ? value : value.replaceAll(accessToken, '[redacted]'))
+    .replace(/Bearer\s+[^\s"'<>]+/gi, 'Bearer [redacted]')
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, '[redacted JWT]')
+    .replace(/https?:\/\/[^\s"'<>]+[?][^\s"'<>]+/gi, '[redacted URL]')
+    .slice(0, 1000)
+}
+
 /** Pull a code and message out of an error body without assuming its shape. */
-function errorOf(body: string, status: number): ApiError {
+function errorOf(body: string, response: Response, stage: 'model_list' | 'inference', accessToken: string): ApiError {
+  const status = response.status
+  const rawRequestId = response.headers.get('openai-request-id') ?? response.headers.get('x-request-id')
+  const requestId = rawRequestId !== null && /^[A-Za-z0-9_-]{1,128}$/.test(rawRequestId)
+    && rawRequestId !== accessToken ? rawRequestId : undefined
+  const details = { stage, ...requestId === undefined ? {} : { requestId } }
   try {
     const parsed: unknown = JSON.parse(body)
     if (typeof parsed === 'object' && parsed !== null) {
@@ -62,16 +95,28 @@ function errorOf(body: string, status: number): ApiError {
       const nested = typeof record['error'] === 'object' && record['error'] !== null
         ? record['error'] as Record<string, unknown>
         : record
-      const code = typeof nested['code'] === 'string'
+      const candidateCode = typeof nested['code'] === 'string'
         ? nested['code']
-        : typeof nested['type'] === 'string' ? nested['type'] : `http_${status}`
-      const message = typeof nested['message'] === 'string' ? nested['message'] : body
-      return new ApiError(message, code, status)
+        : typeof record['error'] === 'string' ? record['error']
+          : typeof nested['type'] === 'string' ? nested['type'] : ''
+      const code = /^[a-z][a-z0-9_]{0,127}$/.test(candidateCode) && candidateCode !== accessToken
+        ? candidateCode : `http_${status}`
+      const message = typeof nested['message'] === 'string' ? nested['message']
+        : typeof record['detail'] === 'string' ? record['detail']
+          : typeof record['error_description'] === 'string' ? record['error_description']
+            : `the ChatGPT request was refused`
+      const bodyShape = Object.hasOwn(record, 'error') ? 'error'
+        : Object.hasOwn(record, 'detail') ? 'detail' : 'object'
+      return new ApiError(diagnosticText(message, accessToken), code, status, {
+        ...details, bodyShape,
+        ...typeof nested['param'] === 'string' ? { param: diagnosticText(nested['param'], accessToken) } : {},
+      })
     }
   } catch {
     // A non-JSON body says nothing about the code; the status is the fact.
   }
-  return new ApiError(body.length > 0 ? body : `the request failed with status ${status}`, `http_${status}`, status)
+  return new ApiError(body.length > 0 ? diagnosticText(body, accessToken) : 'the ChatGPT request was refused',
+    `http_${status}`, status, { ...details, bodyShape: body.length > 0 ? 'text' : 'empty' })
 }
 
 /** Build the headers every call carries. */
@@ -111,7 +156,7 @@ export async function listModels(
     ...signal === undefined ? {} : { signal },
   })
   if (!response.ok) {
-    throw errorOf(await response.text().catch(() => ''), response.status)
+    throw errorOf(await response.text().catch(() => ''), response, 'model_list', accessToken)
   }
   const parsed = (await response.json()) as unknown
   const entries = typeof parsed === 'object' && parsed !== null
@@ -193,7 +238,7 @@ export async function* streamTurn(options: StreamTurnOptions): AsyncGenerator<Re
     assertNotAborted(options.signal)
   }
   if (!response.ok) {
-    throw errorOf(await response.text().catch(() => ''), response.status)
+    throw errorOf(await response.text().catch(() => ''), response, 'inference', options.accessToken)
   }
   if (response.body === null) {
     throw new ApiError('the endpoint returned no response body', 'empty_stream', response.status)

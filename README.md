@@ -53,9 +53,13 @@ A package installing without a `dsh.bundle` declaration activates no layer; `dsh
 
 ### Sign in
 
-Open **Settings → Models**. The plugin owns a **ChatGPT** row, and the card on that row offers **Sign in with ChatGPT**. The card shows the authorization URL and selects it for copying, accepts the final redirect URL pasted back when the browser cannot reach the loopback address, and afterwards reports the account — its plan, the token's next refresh, and how many models it offers — with a **Sign out** button. No token reaches the page.
+Open **Settings → Models** and expand the **ChatGPT** card. Choose **Sign in with ChatGPT**, open its authorization URL in your browser, and finish there. If the browser cannot reach the loopback callback, paste the final redirect URL into the card. The card reports the active connection, its plan permission, and the model listing. Access, refresh, and ID tokens stay on the DSH host; they are not sent to the settings page.
 
-Signing out revokes the renewable session at the authorization server before clearing it locally, and says so when the server did not confirm.
+Use **Saved connections** to choose an existing account or workspace: **Use connection** switches to a stored connection, and **Reconnect** signs in again with that registration. **Add account or workspace** starts a separate registration so you can choose a different workspace without signing out of the current connection. A failed or cancelled sign-in keeps the current connection. Each saved registration has a stable label, even when its email matches another one.
+
+If sign-in succeeds but plan usage is disabled, choose **Enable ChatGPT plan** to review consent for that connection. Normal sign-in does not force that consent screen. Requests stay blocked until OpenAI actually grants plan permission. A Business administrator must allow the specific app, and workspace/member limits still apply; [OpenAI's Business instructions](https://help.openai.com/en/articles/20001542-using-your-chatgpt-plan-in-other-apps-and-sites) explain these controls.
+
+Signing out clears the selected connection's tokens and attempts to revoke its renewable session when one exists. The card reports when remote revocation could not be confirmed. The saved registration remains available for reconnecting.
 
 To proxy this plugin's server-side requests, set `DSH_CHATGPT_PROXY_URL=http://127.0.0.1:7897` in the DSH process environment, or set `proxyUrl` in this plugin's profile configuration, then restart DSH. The URL must name an HTTP or HTTPS proxy. This covers the OAuth token exchange, refresh, discovery/revocation, model listing, and inference. It does not change DSH's global network settings or the browser's connection to the authorization page. The proxy must be reachable from the machine running DSH; `127.0.0.1` refers to that machine. Leave the setting empty for direct requests. A `403 unsupported_country_region_territory` is a server refusal, so proxy connectivity alone does not establish that sign-in is permitted.
 
@@ -63,7 +67,7 @@ An explicit profile `proxyUrl` takes precedence over `DSH_CHATGPT_PROXY_URL`; se
 
 ![The ChatGPT row on the Models page, where the account signs in](assets/screenshot-2-models-page.png)
 
-A headless harness drives the same session object with no browser at all:
+A headless harness can start the same flow from its host process; complete authorization in a browser on your own machine:
 
 ```js
 import { ChatGptAuth } from 'dsh-plugin-chatgpt/src/auth/manager.ts'
@@ -85,7 +89,7 @@ const credential = await attempt.result
 auth.adopt(credential)
 ```
 
-The grant is stored owner-only under `stateDir`. `attempt.submit()` rejects a malformed or mismatched value and leaves the attempt open, so a mistyped paste can be corrected.
+The connection is stored owner-only under `stateDir`. A full pasted callback must match this attempt's URI and state. Malformed or mismatched input leaves the attempt open so a mistyped paste can be corrected. Treat the authorization and callback URLs as private; paste them only into the plugin, never into an Issue or support transcript.
 
 -----
 
@@ -187,7 +191,7 @@ The adapter preserves reusable prefixes and opaque reasoning across tool turns a
 
 - **Existing histories remain usable** — older sessions have no encrypted replay state to recover. Their visible messages and tools are replayed in order. Edited, pruned, foreign, malformed, or incompatible replay metadata falls back to visible history without reintroducing discarded content. This integration requires a DSH host supporting `finish.replayState` and `systemPromptUpdate: "in-history"`; see [the replay design and validation plan](docs/cache-replay.md).
 
-- **One account at a time in the UI** — the host keeps every authorized account separate and can sign one out by subject, but the card shows and switches only the active account, so adding a second one means signing out first.
+- **Plan permission is separate from sign-in** — a verified identity can stay connected without permission to use the ChatGPT plan. Only the returned `chatgpt.tokens.use.direct` scope and usable access credentials enable model requests; the displayed plan name does not. Changing a workspace setting does not automatically update a saved grant. See [Business authorization and safe reproduction](docs/business-authorization.md).
 - **Images require the host attachment service and a vision model** — user attachments and tool-result images, including PTC/LCU screenshots, are resolved to request-local bytes and sent as Responses image content. Tool results preserve their call ID, text/JSON, image order and error status. Explicit host image offloads remain text; unreadable attachments, unsupported roles/models and raw file blocks fail before inference. See the [content contract and local verification](docs/multimodal-content.md). Local request tests do not certify live image acceptance for a particular subscription account.
 - **The plan-usage route is in preview** — computer use, Code Interpreter, file search, hosted MCP, image generation, and `tool_search` are refused upstream regardless of what this plugin sends, and `multi_agent`, `temperature`, and `max_output_tokens` are among fifteen fields that must be omitted.
 - **The roster mixes two sources with different authority** — the account's listing supplies advertised models with the endpoint's own metadata; the models this route measurably serves but the listing omits are added from `src/models/served.ts`, dated by when they were measured. A listing that changes under a stale measurement will show extras that no longer answer, and `includeUnlisted: false` narrows the roster to the account's own answer.
@@ -206,7 +210,7 @@ The adapter preserves reusable prefixes and opaque reasoning across tool turns a
 
 - **Cache statistics are measured, not predicted** — the percentage is `cacheReadTokens / (inputTokens + cacheReadTokens + cacheWriteTokens)` using provider-reported counters. Earlier versions reordered tool history and dropped native reasoning; their low hit rates do not establish an inherent SIWC limit. Prefix-preservation tests do not measure live cache hits. Compare fixed-model, fixed-effort runs after warm-up, recording cache reads/writes, total input, latency, and quota impact.
 
-- **Each installation registers its own client** — ChatGPT settings lists one app row per registration, named by `agent_name_hint`, and this plugin keeps the account/client mapping after signing out so the next sign-in on the same installation reuses its row instead of adding another. A second state directory is a second installation to OpenAI, and registers separately; deleting a state directory is what forgets one.
+- **Each account/workspace registration keeps its own client** — registrations remain separate even when the verified user identity or email is the same. Reconnecting reuses the selected registration; adding another account or workspace creates a new one. Sign-out keeps the registration mapping and host ID for a later sign-in. Do not delete the state directory to troubleshoot workspace selection.
 
 ## Dev Note
 

@@ -13,12 +13,12 @@
 
 /** One account's stored grant. */
 export interface ChatGptCredential {
-  /** Bearer token for `https://api.openai.com/v1`. */
-  accessToken: string
-  /** Long-lived token that mints the next access token. */
-  refreshToken: string
+  /** Bearer token for `https://api.openai.com/v1`; identity-only sign-ins may omit it. */
+  accessToken?: string
+  /** Long-lived token that mints the next access token when offline access was granted. */
+  refreshToken?: string
   /** Epoch milliseconds at which {@link accessToken} stops being usable, already discounted by the refresh margin. */
-  expiresAt: number
+  expiresAt?: number
   /** The issued client id (`oaiapp_…`) this credential is registered under. */
   clientId: string
   /** Every scope the server actually granted, space-split. */
@@ -35,6 +35,12 @@ export interface ChatGptCredential {
   savedAt: number
 }
 
+/** A grant whose plan permission and access token have been checked for a request. */
+export type UsableChatGptCredential = ChatGptCredential & {
+  accessToken: string
+  expiresAt: number
+}
+
 /** Whether the stored grant includes the plan-usage scope. */
 export function canSpendPlan(credential: ChatGptCredential): boolean {
   return credential.scopes.includes('chatgpt.tokens.use.direct')
@@ -42,7 +48,7 @@ export function canSpendPlan(credential: ChatGptCredential): boolean {
 
 /** Whether the access token still has useful life left. */
 export function isFresh(credential: ChatGptCredential, now = Date.now()): boolean {
-  return credential.expiresAt > now
+  return typeof credential.expiresAt === 'number' && credential.expiresAt > now
 }
 
 /** Check a local replay UUID's shape; positional account labels and emails do not qualify. */

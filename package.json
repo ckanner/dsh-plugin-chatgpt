@@ -50,6 +50,7 @@
     "screenshots.json",
     "assets",
     "docs/README.zh.md",
+    "docs/business-authorization.md",
     "docs/cache-replay.md",
     "docs/multimodal-content.md"
   ],
@@ -107,6 +108,7 @@
     "typescript": "^5.9.0"
   },
   "dependencies": {
+    "jose": "^6.2.18",
     "undici": "^6.29.1"
   }
 }

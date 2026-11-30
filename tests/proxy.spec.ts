@@ -14,7 +14,7 @@ import { refreshCredential } from '../src/auth/refresh.ts'
 import { beginSignIn } from '../src/auth/sign-in.ts'
 import { revokeGrant } from '../src/auth/revoke.ts'
 import type { ChatGptCredential } from '../src/auth/credential.ts'
-import { idTokenClaims, jwt, waitFor } from './helpers.ts'
+import { idTokenClaims, jwt, TEST_JWKS, waitFor } from './helpers.ts'
 
 const execFileAsync = promisify(execFile)
 const certificate = fileURLToPath(new URL('./fixtures/tls/localhost.crt', import.meta.url))
@@ -184,14 +184,14 @@ describe('scoped proxy transport', () => {
     assert.ok(tunnels.length >= 1)
   })
 
-  it('sends sign-in code exchange through the proxy', async () => {
+  it('sends sign-in code exchange and signing-key retrieval through the proxy', async () => {
     let nonce = ''
     const clientId = 'oaiapp_proxy_test'
     const requests: string[] = []
     const endpoint = await listen(createServer((request, response) => {
       requests.push(request.url ?? '')
       response.setHeader('content-type', 'application/json')
-      response.end(JSON.stringify({
+      response.end(JSON.stringify(request.url === '/jwks' ? TEST_JWKS : {
         access_token: 'proxy-access', refresh_token: 'proxy-refresh', expires_in: 3600,
         scope: 'openid chatgpt.tokens.use.direct',
         id_token: jwt(idTokenClaims({ clientId, nonce })),
@@ -202,14 +202,14 @@ describe('scoped proxy transport', () => {
     const attempt = await beginSignIn({
       agentHostId: 'urn:uuid:6f1c1a1e-2b3d-4c5e-8f90-1234567890ab',
       agentNameHint: 'Test', preferredPort: 0,
-      tokenUrl: `${endpoint}/token`, fetch: transport.fetch,
+      tokenUrl: `${endpoint}/token`, jwksUrl: `${endpoint}/jwks`, fetch: transport.fetch,
     })
     const params = new URL(attempt.authorizationUrl).searchParams
     nonce = params.get('nonce') ?? ''
     await attempt.submit(`${attempt.redirectUri}?code=test&state=${params.get('state')}&client_id=${clientId}`)
     assert.equal((await attempt.result).accessToken, 'proxy-access')
-    assert.deepEqual(requests, ['/token'])
-    assert.equal(tunnels.length, 1)
+    assert.deepEqual(requests, ['/token', '/jwks'])
+    assert.ok(tunnels.length >= 1)
   })
 
   it('routes both discovery and revocation through the proxy', async () => {

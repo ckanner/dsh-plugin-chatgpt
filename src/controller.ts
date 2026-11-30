@@ -52,6 +52,30 @@ export class ChatGptController extends TypertRemoteService {
     return await this.session.begin()
   }
 
+  /** Add an account or workspace through a new registration. */
+  @Remote
+  async addWorkspace(): Promise<ChatGptStatusView> {
+    return await this.session.addWorkspace()
+  }
+
+  /** Explicitly ask to enable plan usage for the active connection. */
+  @Remote
+  async enablePlan(): Promise<ChatGptStatusView> {
+    return await this.session.enablePlan()
+  }
+
+  /** Reauthorize a saved connection using its existing registration. */
+  @Remote
+  async reconnect(subject: string): Promise<ChatGptStatusView> {
+    return await this.session.reconnect(subject)
+  }
+
+  /** Switch to a saved connection that already has credentials. */
+  @Remote
+  async activate(subject: string): Promise<ChatGptStatusView> {
+    return await this.session.activate(subject)
+  }
+
   /**
    * Finish the open attempt from a pasted redirect URL or code.
    * @param value - the full redirect URL, or the code itself.
