@@ -3,6 +3,7 @@
  * results behind later messages breaks conversation semantics and cache reuse.
  */
 import { DIRECT_TOKEN_SCOPE } from '../auth/protocol.ts'
+import type { ServiceTier } from '../models/served.ts'
 import type { OutputItem } from './replay.ts'
 
 export const STORE = false
@@ -43,8 +44,8 @@ export interface NeutralRequest {
   system?: string
   tools?: readonly NeutralTool[]
   reasoningEffort?: string
-  /** Responses service tier; Ultrafast is a tier, not a model id. */
-  serviceTier?: 'ultrafast'
+  /** Omitted for ordinary models; set only for an explicit service-tier variant. */
+  serviceTier?: ServiceTier
   maxTokens?: number
   cacheKey?: string
 }
@@ -59,7 +60,7 @@ export interface ResponsesBody {
   include?: ['reasoning.encrypted_content']
   tools?: readonly { type: 'function', name: string, description: string, parameters: Record<string, unknown>, strict?: boolean }[]
   reasoning?: { effort: string, summary: 'concise' }
-  service_tier?: 'ultrafast'
+  service_tier?: ServiceTier
 }
 
 function textOf(content: NeutralMessage['content']): string {

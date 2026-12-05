@@ -96,6 +96,8 @@ auth.adopt(credential)
 
 模型元数据来自账号列表。内置目录现已描述 **GPT-6.2 Astra** 与 **GPT-6.2 Sol**（`gpt-6.2-astra`、`gpt-6.2-sol`）的 1,050,000 token 上下文、128,000 token 输出上限和推理级别；当登录账号的目录公布这些模型时，它们会出现在选择器中。Astra 或 Sol 可用时，选择器还会提供它们的 **UltraFast** 服务档变体（`gpt-6.2-astra-ultrafast`、`gpt-6.2-sol-ultrafast`），请求会发送 `service_tier: "ultrafast"`，费用更高。适配器默认跟随各模型在账号目录中声明的上下文窗口，并在目录刷新时采用更新值。可用 `contextWindowLimit` 设置全局预算，或用 `modelContextWindowLimits` 为指定模型设置预算；显式配置会按填写的值采用。登录仍在这一行的卡片上。
 
+如需 **Fast** 而不是 UltraFast，请选择 `-fast` 变体（例如 `gpt-6.1-terra-fast`）。Fast 请求使用基础模型 ID，并发送 `service_tier: "priority"`；选择基础模型则不指定档位。GPT-6.2 Astra、Sol，GPT-6.1 Terra、Sol，以及 GPT-6 Astra、Sol、Luna 在列出基础模型时提供 Fast 选项。选项出现不等于套餐已授权，实际可用性和额度消耗取决于账号。参见 [OpenAI 速度说明](https://learn.chatgpt.com/docs/agent-configuration/speed)。
+
 例如，在插件配置中加入以下字段，即可把没有单独配置的模型的 DSH 上下文预算设为 1,000,000 token，即使目录声明的最大值是 872,000 也不会缩小。删除此字段后，这些模型恢复账号默认值。这些设置与 Codex 配置相互独立。DSH 仍会为压缩预留空间；它们不会改变服务端的请求限制。
 
 ```yaml

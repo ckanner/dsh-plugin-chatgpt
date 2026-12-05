@@ -172,10 +172,9 @@ describe('ChatGptAdapter', () => {
 
     // Advertised first, then the measured models the listing omits.
     assert.equal(models[0]?.id, 'gpt-6.1-sol')
-    assert.deepEqual(
-      models.map(model => model.id),
-      ['gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-luna'],
-    )
+    const bases = ['gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-luna']
+    assert.deepEqual(models.slice(0, bases.length).map(model => model.id), bases)
+    assert.deepEqual(models.slice(bases.length).map(model => model.id).sort(), bases.map(id => `${id}-fast`).sort())
     const resolved = await adapter.resolveModel('chatgpt', 'gpt-6.1-sol')
     assert.equal(resolved.provider, 'chatgpt')
     assert.equal(resolved.name, 'GPT-6.1 Sol')
@@ -806,7 +805,7 @@ describe('ChatGptAdapter', () => {
     const auth = new ChatGptAuth({ stateDir: await signedIn(), agentNameHint: 'DeepSeek Harness' })
     const adapter = new ChatGptAdapter({ auth, baseUrl: endpointUrl.url, includeUnlisted: false })
 
-    assert.deepEqual((await adapter.listModels()).map(model => model.id), ['gpt-6-astra'])
+    assert.deepEqual((await adapter.listModels()).map(model => model.id), ['gpt-6-astra', 'gpt-6-astra-fast'])
   })
 
   it('describes a measured extra from the catalog, since the listing says nothing', async () => {
@@ -834,6 +833,43 @@ describe('ChatGptAdapter', () => {
     assert.equal(resolved.context.contextWindow, 1_050_000)
     assert.equal(resolved.name, 'GPT-6.2 Astra')
     assert.deepEqual(resolved.reasoning?.efforts.map(effort => effort.id), ['low', 'medium', 'high', 'xhigh', 'max'])
+  })
+
+  it('offers Fast for the seven supported models and sends priority without changing Standard or UltraFast', async () => {
+    const bases = ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna']
+    const endpointUrl = await endpoint({
+      listing: { models: [...bases, 'future-model'].map(slug => ({ slug, visibility: 'list' })) },
+      frames: [frame({ type: 'response.output_text.delta', delta: 'ok' }), frame({ type: 'response.completed' })],
+    })
+    const adapter = adapterFor(await signedIn(), endpointUrl.url)
+    const ids = (await adapter.listModels()).map(model => model.id)
+    assert.deepEqual(ids.filter(id => id.endsWith('-fast')).sort(), bases.map(id => `${id}-fast`).sort())
+    assert.deepEqual(ids.filter(id => id.endsWith('-ultrafast')).sort(), ['gpt-6.2-astra-ultrafast', 'gpt-6.2-sol-ultrafast'])
+
+    for (const base of bases) {
+      const standard = await adapter.resolveModel('chatgpt', base)
+      const fast = await adapter.resolveModel('chatgpt', `${base}-fast`)
+      assert.equal(fast.id, `${base}-fast`)
+      assert.match(fast.name ?? '', /\bFast\b/)
+      assert.deepEqual(fast.context, standard.context)
+      assert.deepEqual(fast.reasoning, standard.reasoning)
+
+      const selections = [[base, undefined], [`${base}-fast`, 'priority']] as [string, string | undefined][]
+      if (base === 'gpt-6.2-astra' || base === 'gpt-6.2-sol') selections.push([`${base}-ultrafast`, 'ultrafast'])
+      for (const [model, tier] of selections) {
+        const before = endpointUrl.bodies.length
+        for await (const _chunk of adapter.stream('chatgpt', {
+          provider: 'chatgpt', model,
+          messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+          reasoningEffort: 'high',
+        })) { /* consume */ }
+        assert.equal(endpointUrl.bodies.length, before + 1, model)
+        const wire = endpointUrl.bodies[before] as Record<string, unknown>
+        assert.equal(wire['model'], base, model)
+        assert.equal(wire['service_tier'], tier, model)
+        assert.deepEqual(wire['reasoning'], { effort: 'high', summary: 'concise' }, model)
+      }
+    }
   })
 
   it('offers UltraFast as a GPT-6.2 service-tier variant and sends service_tier on the wire', async () => {

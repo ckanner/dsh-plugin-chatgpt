@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+Add explicit Fast variants for seven GPT-6 family models. Selecting Fast requests
+`service_tier: "priority"`; existing Standard and UltraFast selections are unchanged.
+
 ## 0.1.23
 
 Use the requested UltraFast display labels: **GPT-6.2-Astra · UltraFast** and
