@@ -32,6 +32,15 @@ type ClientContext = CordisContext & ClientContextServices
 
 /** The namespace this plugin's provider row is registered under. */
 const SETTINGS_NS = 'chatgpt'
+
+// Match the host Models page account status (13/20) and help text (12/18).
+const accountType: React.CSSProperties = {
+  fontFamily: 'var(--dsw-font-family, inherit)', fontSize: 13, lineHeight: '20px',
+}
+const helpType: React.CSSProperties = { ...accountType, fontSize: 12, lineHeight: '18px' }
+const secondaryLabel = 'var(--dsw-alias-label-secondary, inherit)'
+const tertiaryLabel = 'var(--dsw-alias-label-tertiary, inherit)'
+const codeFamily = 'var(--ds-font-family-code, monospace)'
 const SPEED_SLOT = 'conversation.input.model.options'
 
 function speedLocale(ctx: ClientContext): SpeedLocale | undefined {
@@ -209,8 +218,8 @@ function rosterLine(roster: { count: number, error?: string } | undefined): stri
 /** One line of account facts. */
 function Fact({ label, children }: { label: string, children: React.ReactNode }) {
   return (
-    <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'baseline', fontSize: '0.8125rem' }}>
-      <span style={{ color: 'var(--dsw-alias-text-secondary, #888)', minWidth: '5rem' }}>{label}</span>
+    <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'baseline', ...accountType }}>
+      <span style={{ color: secondaryLabel, minWidth: '5rem' }}>{label}</span>
       <span>{children}</span>
     </div>
   )
@@ -290,7 +299,7 @@ export function ChatGptCard({ ctx, mounting }: { ctx: ClientContext, mounting: P
 
   if (status === undefined) {
     return (
-      <div style={{ fontSize: '0.8125rem', color: 'var(--dsw-alias-text-secondary, #888)' }}>
+      <div style={{ ...accountType, color: secondaryLabel }}>
         Contacting the ChatGPT service…
       </div>
     )
@@ -321,16 +330,16 @@ export function ChatGptCard({ ctx, mounting }: { ctx: ClientContext, mounting: P
       </div>
 
       {status.error === undefined ? null : (
-        <div style={{ fontSize: '0.8125rem', color: 'var(--dsw-alias-text-danger, #c33)' }}>{status.error}</div>
+        <div style={{ ...accountType, color: 'var(--dsw-alias-text-danger, #c33)' }}>{status.error}</div>
       )}
 
       {revocationNote === undefined ? null : (
-        <div style={{ fontSize: '0.8125rem', color: 'var(--dsw-alias-text-secondary, #888)' }}>{revocationNote}</div>
+        <div style={{ ...accountType, color: secondaryLabel }}>{revocationNote}</div>
       )}
 
       {status.allowUltraFastEditable !== true || typeof remoteNow(ctx)?.setAllowUltraFast !== 'function' ? null : (
         <div style={{ display: 'grid', gap: '0.25rem' }}>
-          <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          <label style={{ ...accountType, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
             <input
               type="checkbox" role="switch" data-testid="chatgpt-allow-ultrafast"
               checked={status.allowUltraFast === true} disabled={busy} aria-describedby={ultraFastNoteId}
@@ -350,7 +359,7 @@ export function ChatGptCard({ ctx, mounting }: { ctx: ClientContext, mounting: P
             />
             {speedCopy.allowUltra}
           </label>
-          <small id={ultraFastNoteId} style={{ fontSize: '0.75rem', color: 'var(--dsw-alias-text-secondary, #888)' }}>
+          <small id={ultraFastNoteId} style={{ ...helpType, color: tertiaryLabel }}>
             {speedCopy.allowUltraNote}
           </small>
         </div>
@@ -397,12 +406,12 @@ export function ChatGptCard({ ctx, mounting }: { ctx: ClientContext, mounting: P
       ) : pending === undefined ? (
         <>
           {needsSignIn ? (
-            <div style={{ fontSize: '0.8125rem', color: 'var(--dsw-alias-text-danger, #c33)' }}>
+            <div style={{ ...accountType, color: 'var(--dsw-alias-text-danger, #c33)' }}>
               The stored ChatGPT grant was refused and cannot be refreshed. Sign in again to
               restore plan usage; the model selector will reload the account's models.
             </div>
           ) : null}
-          <div style={{ fontSize: '0.8125rem' }}>
+          <div style={{ ...accountType }}>
             Use your ChatGPT subscription instead of an API key. Signing in authorizes this
             installation to spend your plan on model calls; the token stays on this machine.
           </div>
@@ -414,9 +423,9 @@ export function ChatGptCard({ ctx, mounting }: { ctx: ClientContext, mounting: P
         </>
       ) : (
         <>
-          <div style={{ fontSize: '0.8125rem' }}>
+          <div style={{ ...accountType }}>
             Open the authorization page. When the browser returns to{' '}
-            <code>{pending.redirectUri}</code>, this card finishes on its own.
+            <code style={{ fontFamily: codeFamily }}>{pending.redirectUri}</code>, this card finishes on its own.
           </div>
           <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
             <input
@@ -426,8 +435,8 @@ export function ChatGptCard({ ctx, mounting }: { ctx: ClientContext, mounting: P
               onFocus={event => { event.currentTarget.select() }}
               style={{
                 flex: 1,
-                fontFamily: 'var(--dsw-font-mono, monospace)',
-                fontSize: '0.75rem',
+                ...helpType,
+                fontFamily: codeFamily,
                 padding: '0.375rem 0.5rem',
                 border: '1px solid var(--dsw-alias-border, #ddd)',
                 borderRadius: '6px',
@@ -445,7 +454,7 @@ export function ChatGptCard({ ctx, mounting }: { ctx: ClientContext, mounting: P
               Open
             </Button>
           </div>
-          <div style={{ fontSize: '0.8125rem', color: 'var(--dsw-alias-text-secondary, #888)' }}>
+          <div style={{ ...accountType, color: secondaryLabel }}>
             If the browser cannot reach that address, paste the final URL it landed on instead.
           </div>
           <div style={{ display: 'flex', gap: '0.5rem' }}>

@@ -13,7 +13,16 @@ export interface SpeedSlotProps {
 const rowStyle: CSSProperties = {
   width: '100%', minHeight: 32, display: 'flex', alignItems: 'center',
   justifyContent: 'space-between', gap: 12, border: 0, borderRadius: 6, padding: '4px 8px',
-  font: 'inherit', color: 'inherit', textAlign: 'start', background: 'transparent',
+  fontFamily: 'var(--dsw-font-family, inherit)', fontSize: 13, fontWeight: 400,
+  color: 'var(--dsw-alias-label-primary, inherit)', textAlign: 'start', background: 'transparent',
+}
+
+// Match the host model selector's root cells (13/20) and option names (13/18).
+const triggerStyle: CSSProperties = { ...rowStyle, lineHeight: '20px' }
+const optionStyle: CSSProperties = { ...rowStyle, lineHeight: '18px' }
+const currentValueStyle: CSSProperties = {
+  color: 'var(--dsw-alias-label-tertiary, inherit)', textAlign: 'end', minWidth: 0,
+  overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis',
 }
 
 /** A self-contained disclosure inside the host's root model menu. */
@@ -132,10 +141,10 @@ export function SpeedMenu({ directory, locale, locked, dismiss, reportFailure, r
       <button
         ref={trigger} type="button" role="menuitem" data-testid="chatgpt-speed-trigger"
         aria-expanded={expanded} aria-controls={expanded ? id : undefined} aria-disabled={blocked || undefined}
-        style={{ ...rowStyle, fontWeight: 500 }}
+        style={triggerStyle}
         onClick={() => { if (expanded) collapse(); else expand() }}
       >
-        <span>{t.label}</span><span>{currentLabel} <span aria-hidden="true">{expanded ? '⌄' : '›'}</span></span>
+        <span>{t.label}</span><span style={currentValueStyle}>{currentLabel} <span aria-hidden="true">{expanded ? '⌄' : '›'}</span></span>
       </button>
       {expanded ? (
         <div role="group" aria-label={t.label} id={id} style={{ paddingInlineStart: 8 }}>
@@ -146,7 +155,7 @@ export function SpeedMenu({ directory, locale, locked, dismiss, reportFailure, r
               type="button" role="menuitemradio" aria-checked={choices.current === speed}
               aria-disabled={blocked || undefined} data-testid={`chatgpt-speed-${speed}`}
               title={speed === 'fast' ? t.fastNote : speed === 'ultrafast' ? t.ultraNote : undefined}
-              style={{ ...rowStyle, ...(choices.current === speed ? { background: 'color-mix(in srgb, currentColor 9%, transparent)' } : {}) }}
+              style={{ ...optionStyle, ...(choices.current === speed ? { background: 'color-mix(in srgb, currentColor 9%, transparent)' } : {}) }}
               onClick={() => { if (!blocked) void choose(speed) }}
             >
               <span>{t[speed]}</span><span aria-hidden="true">{choices.current === speed ? '✓' : ''}</span>
