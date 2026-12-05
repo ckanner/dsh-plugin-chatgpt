@@ -16,8 +16,9 @@
  * @module dsh-plugin-chatgpt/controller
  */
 
-import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { ChatGptSession, ChatGptSignOutOutcome, ChatGptStatusView } from './session.ts'
+import { UltraFastSettingsError } from './ultrafast-settings.ts'
 
 export type { ChatGptPendingView, ChatGptSignOutOutcome, ChatGptStatusView } from './session.ts'
 
@@ -79,5 +80,19 @@ export class ChatGptController extends TypertRemoteService {
   @Remote
   async signOut(subject?: string): Promise<ChatGptSignOutOutcome> {
     return await this.session.signOut(subject)
+  }
+
+  /** Change the billing-sensitive setting only from an authenticated owner connection. */
+  @Remote
+  async setAllowUltraFast(value: boolean): Promise<ChatGptStatusView> {
+    if (this.ctx.invocation?.peer?.principal?.kind !== 'owner') {
+      throw new RemoteError('chatgpt/owner-required', 'Only the host owner may change the UltraFast setting.', {})
+    }
+    try {
+      return await this.session.setAllowUltraFast(value)
+    } catch (error) {
+      if (!(error instanceof UltraFastSettingsError)) throw error
+      throw new RemoteError('chatgpt/settings-write-failed', error.message, {})
+    }
   }
 }

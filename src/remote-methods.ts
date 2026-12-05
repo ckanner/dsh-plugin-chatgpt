@@ -21,6 +21,8 @@
 export interface RemoteParameter {
   /** Wire name, which the Gateway builds the call from. */
   wire: string
+  /** Wire value type; defaults to string for the sign-in methods. */
+  kind?: 'boolean'
   /**
    * Whether the Host declares this argument optional.
    *
@@ -53,6 +55,7 @@ export const REMOTE_METHODS: readonly RemoteMethod[] = [
   { method: 'submit', parameters: [{ wire: 'value' }] },
   { method: 'cancel', parameters: [] },
   { method: 'signOut', parameters: [{ wire: 'subject', optional: true }] },
+  { method: 'setAllowUltraFast', parameters: [{ wire: 'value', kind: 'boolean' }] },
 ]
 
 /** The Cordis service key the controller registers, and the descriptor's service field. */

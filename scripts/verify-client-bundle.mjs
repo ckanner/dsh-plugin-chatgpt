@@ -57,6 +57,11 @@ ${body}
 /** The registrations the bundle made, for assertion. */
 const registered = []
 const registrations = []
+const speedSlot = 'conversation.input.model.options'
+const mockDirectory = {
+  select: async () => ({ ok: true, value: undefined }),
+  store: { getSnapshot: () => null, subscribe: () => () => {} },
+}
 
 /** Stand-ins for the module table, so the bundle's requires resolve. */
 const table = {
@@ -127,23 +132,25 @@ const ctx = {
       mounted.push(contribution)
       installed = {
         status: () => Promise.resolve({ signedIn: false, planUsageDenied: false, accounts: [] }),
-        begin() {}, submit() {}, cancel() {}, signOut() {},
+        begin() {}, submit() {}, cancel() {}, signOut() {}, setAllowUltraFast() {},
       }
       return Promise.resolve(() => Promise.resolve())
     },
   },
   get(name) {
-    return name === 'remote.chatgpt' ? installed : undefined
+    if (name === 'remote.chatgpt') return installed
+    if (name === 'modelDirectories') return { directoryFor: id => id === 'session' ? mockDirectory : undefined }
+    return undefined
   },
   slots: {
     inject(name, register) { registered.push({ name, entries: [] }); register() },
-    register(options) { registered.at(-1)?.entries.push(options); return () => {} },
+    register(options, render) { registered.at(-1)?.entries.push({ ...options, render }); return () => {} },
   },
 }
 
 exports.apply(ctx)
 
-assert.equal(registered.length, 1, 'apply must inject into exactly one slot')
+assert.equal(registered.length, 2, 'apply must inject the account card and optional speed contribution')
 assert.equal(registered[0].name, 'settings.models.provider-card')
 assert.deepEqual(
   registered[0].entries.map(entry => entry.key),
@@ -151,11 +158,19 @@ assert.deepEqual(
   'the card must key on the namespace the host registered its provider row under',
 )
 
+assert.equal(registered[1].name, speedSlot)
+const speed = registered[1].entries[0]
+assert.equal(speed.id, 'dsh-plugin-chatgpt.speed')
+const ownerProps = { locked: false, dismiss() {}, reportFailure() {} }
+assert.equal(speed.render({ ...ownerProps, ...speed.inject('missing') }), null, 'missing ModelDirectory hides only the speed UI')
+assert.equal(speed.render({ ...ownerProps, ...speed.inject('session') })?.props.directory, mockDirectory, 'menu uses the native session directory')
+assert.equal(speed.render({ ...speed.inject('session') }), null, 'older slot contracts degrade safely')
+
 assert.equal(mounted.length, 1, 'the bundle must mount exactly one Remote contribution')
 assert.equal(mounted[0].package, packageName)
 assert.deepEqual(
   mounted[0].descriptors.map(descriptor => `${descriptor.namespace}/${descriptor.method}`),
-  ['chatgpt/status', 'chatgpt/begin', 'chatgpt/submit', 'chatgpt/cancel', 'chatgpt/signOut'],
+  ['chatgpt/status', 'chatgpt/begin', 'chatgpt/submit', 'chatgpt/cancel', 'chatgpt/signOut', 'chatgpt/setAllowUltraFast'],
   'every method the card calls must be mounted, or the call fails at the click',
 )
 
@@ -177,7 +192,23 @@ assert.deepEqual(
   signOut.parameters.map(parameter => [parameter.wire, parameter.acceptsUndefined === true]),
   [['subject', true]],
 )
+const optIn = mounted[0].descriptors.find(descriptor => descriptor.method === 'setAllowUltraFast')
+assert.deepEqual(optIn.parameters.map(({ wire, codec, acceptsUndefined }) => [wire, codec.jsonSchema, acceptsUndefined]), [['value', { type: 'boolean' }, undefined]])
+assert.equal(optIn.parameters[0].codec.create().parse(false), false)
+assert.throws(() => optIn.parameters[0].codec.create().parse('false'), /expected a boolean/)
+
+const legacyRegistered = []
+exports.apply({
+  ...ctx,
+  get: name => name === 'remote.chatgpt' ? installed : undefined,
+  slots: {
+    inject(name, register) { if (name === 'settings.models.provider-card') register() },
+    register(options) { legacyRegistered.push(options); return () => {} },
+  },
+})
+assert.deepEqual(legacyRegistered.map(({ name, key }) => [name, key]), [['settings.models.provider-card', 'chatgpt']], 'the login card mounts even without a speed slot')
+
 console.log(
-  `client bundle verified: ${registration.id} registers ${registered[0].name}:${registered[0].entries[0].key}`
+  `client bundle verified: ${registration.id} registers account settings and ${speedSlot}`
   + ` and mounts ${String(mounted[0].descriptors.length)} Remote methods`,
 )

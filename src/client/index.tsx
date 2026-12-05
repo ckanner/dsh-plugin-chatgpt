@@ -18,16 +18,35 @@
 import { Button, Input, Pill, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { ClientContextServices, Context as CordisContext } from '@deepseek-ai/cordis'
 import type * as React from 'react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { REMOTE_NAMESPACE } from '../remote-methods.ts'
 import { remoteContribution } from './remote.ts'
 import { unwrap, type RemoteResult } from './result.ts'
+import type { ModelDirectory } from './speed.ts'
+import type { SpeedLocale } from './speed-copy.ts'
+import { useSpeedCopy } from './speed-copy.ts'
+import { SpeedMenu, type SpeedSlotProps } from './speed-menu.tsx'
 
 /** The browser context this plugin runs against. */
 type ClientContext = CordisContext & ClientContextServices
 
 /** The namespace this plugin's provider row is registered under. */
 const SETTINGS_NS = 'chatgpt'
+const SPEED_SLOT = 'conversation.input.model.options'
+
+function speedLocale(ctx: ClientContext): SpeedLocale | undefined {
+  const locale = ctx.get('locale') as Partial<SpeedLocale> | undefined
+  return typeof locale?.subscribe === 'function' && typeof locale.getSnapshot === 'function' ? locale as SpeedLocale : undefined
+}
+
+function speedDirectory(ctx: ClientContext, sessionId: string): ModelDirectory | undefined {
+  const sessions = ctx.get('sessions') as { subagentAddress?(id: string): unknown } | undefined
+  if (sessions?.subagentAddress?.(sessionId) != null) return undefined
+  const directories = ctx.get('modelDirectories') as { directoryFor?(id: string): ModelDirectory | undefined } | undefined
+  const directory = directories?.directoryFor?.(sessionId)
+  return typeof directory?.select === 'function' && typeof directory.store?.getSnapshot === 'function'
+    && typeof directory.store.subscribe === 'function' ? directory : undefined
+}
 
 /**
  * How long the card waits for the Remote namespace before calling it unreachable.
@@ -54,6 +73,8 @@ interface StatusView {
   /** Set when the stored grant can no longer be refreshed and must be replaced. */
   needsSignIn?: boolean
   error?: string
+  allowUltraFast?: boolean
+  allowUltraFastEditable?: boolean
 }
 
 /** What a sign-out reports beyond the resulting state. */
@@ -66,6 +87,7 @@ interface SignOutOutcome {
 /** The Remote surface this card calls, as the Gateway actually resolves it. */
 interface ChatGptRemote {
   status(): Promise<RemoteResult<StatusView>>
+  setAllowUltraFast?(value: boolean): Promise<RemoteResult<StatusView>>
   begin(): Promise<RemoteResult<StatusView>>
   submit(value: string): Promise<RemoteResult<StatusView>>
   cancel(): Promise<RemoteResult<StatusView>>
@@ -149,6 +171,22 @@ export function apply(ctx: ClientContext): void {
     { name: 'settings.models.provider-card', key: SETTINGS_NS },
     () => <ChatGptCard ctx={ctx} mounting={mounting} />,
   ))
+
+  // Optional and session-scoped. An old ModelSelect never declares this slot;
+  // that must not affect the login card or the directly selectable Fast models.
+  const readAllowUltraFast = async () => {
+    const remote = remoteNow(ctx)
+    return remote === undefined ? false : unwrap(await remote.status()).allowUltraFast === true
+  }
+  ctx.slots.inject(SPEED_SLOT, () => ctx.slots.register<SpeedSlotProps, { directory: ModelDirectory | undefined }>(
+    {
+      name: SPEED_SLOT,
+      id: 'dsh-plugin-chatgpt.speed',
+      inject: sessionId => ({ directory: speedDirectory(ctx, sessionId) }),
+    },
+    props => props.directory === undefined || typeof props.dismiss !== 'function' || typeof props.reportFailure !== 'function'
+      ? null : <SpeedMenu {...props} directory={props.directory} locale={speedLocale(ctx)} readAllowUltraFast={readAllowUltraFast} />,
+  ))
 }
 
 /**
@@ -190,16 +228,24 @@ export function ChatGptCard({ ctx, mounting }: { ctx: ClientContext, mounting: P
   /** Set when signing out worked locally but the server did not confirm it. */
   const [revocationNote, setRevocationNote] = useState<string | undefined>(undefined)
   const urlRef = useRef<HTMLInputElement>(null)
+  const acting = useRef(false)
+  const revision = useRef(0)
+  const speedCopy = useSpeedCopy(speedLocale(ctx))
+  const ultraFastNoteId = useId()
 
   const refresh = useCallback(async () => {
+    if (acting.current) return
+    const started = ++revision.current
     try {
       // The mount's own refusal explains far more than a wait that timed out
       // behind it, so it is preferred whenever there is one.
       const refused = await mounting
       if (refused !== undefined) throw new Error(`the sign-in service could not be mounted: ${refused}`)
       const remote = await waitForRemote(ctx)
-      setStatus(unwrap(await remote.status()))
+      const next = unwrap(await remote.status())
+      if (started === revision.current) setStatus(next)
     } catch (error) {
+      if (started !== revision.current) return
       setStatus({
         signedIn: false,
         planUsageDenied: false,
@@ -221,6 +267,9 @@ export function ChatGptCard({ ctx, mounting }: { ctx: ClientContext, mounting: P
   }, [status?.pending, refresh])
 
   const act = useCallback(async (operation: (remote: ChatGptRemote) => Promise<RemoteResult<StatusView>>) => {
+    if (acting.current) return
+    acting.current = true
+    revision.current += 1
     setBusy(true)
     try {
       const remote = await waitForRemote(ctx)
@@ -234,6 +283,7 @@ export function ChatGptCard({ ctx, mounting }: { ctx: ClientContext, mounting: P
         error: error instanceof Error ? error.message : String(error),
       }))
     } finally {
+      acting.current = false
       setBusy(false)
     }
   }, [ctx])
@@ -276,6 +326,34 @@ export function ChatGptCard({ ctx, mounting }: { ctx: ClientContext, mounting: P
 
       {revocationNote === undefined ? null : (
         <div style={{ fontSize: '0.8125rem', color: 'var(--dsw-alias-text-secondary, #888)' }}>{revocationNote}</div>
+      )}
+
+      {status.allowUltraFastEditable !== true || typeof remoteNow(ctx)?.setAllowUltraFast !== 'function' ? null : (
+        <div style={{ display: 'grid', gap: '0.25rem' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <input
+              type="checkbox" role="switch" data-testid="chatgpt-allow-ultrafast"
+              checked={status.allowUltraFast === true} disabled={busy} aria-describedby={ultraFastNoteId}
+              onChange={event => {
+                const enabled = event.currentTarget.checked
+                void act(async remote => {
+                  try {
+                    if (remote.setAllowUltraFast === undefined) throw new Error(speedCopy.stale)
+                    const confirmed = unwrap(await remote.setAllowUltraFast(enabled))
+                    if (confirmed.allowUltraFast !== enabled) throw new Error(speedCopy.stale)
+                    return { ok: true, value: confirmed }
+                  } catch (error) {
+                    throw new Error(`${speedCopy.saveFailed}: ${error instanceof Error ? error.message : String(error)}`)
+                  }
+                })
+              }}
+            />
+            {speedCopy.allowUltra}
+          </label>
+          <small id={ultraFastNoteId} style={{ fontSize: '0.75rem', color: 'var(--dsw-alias-text-secondary, #888)' }}>
+            {speedCopy.allowUltraNote}
+          </small>
+        </div>
       )}
 
       {showsAccount ? (

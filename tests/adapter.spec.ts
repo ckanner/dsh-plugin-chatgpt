@@ -835,7 +835,7 @@ describe('ChatGptAdapter', () => {
     assert.deepEqual(resolved.reasoning?.efforts.map(effort => effort.id), ['low', 'medium', 'high', 'xhigh', 'max'])
   })
 
-  it('offers Fast for the seven supported models and sends priority without changing Standard or UltraFast', async () => {
+  it('offers Fast for the seven supported models, without changing Standard or exposing UltraFast by default', async () => {
     const bases = ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-sol', 'gpt-6-luna']
     const endpointUrl = await endpoint({
       listing: { models: [...bases, 'future-model'].map(slug => ({ slug, visibility: 'list' })) },
@@ -844,7 +844,7 @@ describe('ChatGptAdapter', () => {
     const adapter = adapterFor(await signedIn(), endpointUrl.url)
     const ids = (await adapter.listModels()).map(model => model.id)
     assert.deepEqual(ids.filter(id => id.endsWith('-fast')).sort(), bases.map(id => `${id}-fast`).sort())
-    assert.deepEqual(ids.filter(id => id.endsWith('-ultrafast')).sort(), ['gpt-6.2-astra-ultrafast', 'gpt-6.2-sol-ultrafast'])
+    assert.deepEqual(ids.filter(id => id.endsWith('-ultrafast')), [])
 
     for (const base of bases) {
       const standard = await adapter.resolveModel('chatgpt', base)
@@ -855,7 +855,6 @@ describe('ChatGptAdapter', () => {
       assert.deepEqual(fast.reasoning, standard.reasoning)
 
       const selections = [[base, undefined], [`${base}-fast`, 'priority']] as [string, string | undefined][]
-      if (base === 'gpt-6.2-astra' || base === 'gpt-6.2-sol') selections.push([`${base}-ultrafast`, 'ultrafast'])
       for (const [model, tier] of selections) {
         const before = endpointUrl.bodies.length
         for await (const _chunk of adapter.stream('chatgpt', {
@@ -872,12 +871,16 @@ describe('ChatGptAdapter', () => {
     }
   })
 
-  it('offers UltraFast as a GPT-6.2 service-tier variant and sends service_tier on the wire', async () => {
+  it('offers UltraFast after opt-in and only uses its service tier for explicit selections', async () => {
     const endpointUrl = await endpoint({
       listing: { models: [{ slug: 'gpt-6.2-astra', display_name: 'GPT-6.2 Astra', visibility: 'list' }] },
       frames: [frame({ type: 'response.output_text.delta', delta: 'ok' }), frame({ type: 'response.completed' })],
     })
-    const adapter = adapterFor(await signedIn(), endpointUrl.url)
+    const adapter = new ChatGptAdapter({
+      auth: new ChatGptAuth({ stateDir: await signedIn(), agentNameHint: 'test' }),
+      baseUrl: endpointUrl.url,
+      allowUltraFast: () => true,
+    })
     const models = await adapter.listModels()
     assert.ok(models.some(model => model.id === 'gpt-6.2-astra-ultrafast'))
     assert.ok(!models.some(model => model.id === 'gpt-6.2-sol-ultrafast'), 'no UltraFast Sol without Sol in the account roster')
@@ -896,6 +899,88 @@ describe('ChatGptAdapter', () => {
       && (body as Record<string, unknown>)['model'] === 'gpt-6.2-astra') as Record<string, unknown> | undefined
     assert.ok(wire)
     assert.equal(wire['service_tier'], 'ultrafast')
+  })
+
+  it('blocks saved UltraFast aliases before any networking when not opted in', async () => {
+    let fetches = 0
+    const fetchNever: typeof fetch = async () => {
+      fetches += 1
+      throw new Error('network must not be reached')
+    }
+    const auth = new ChatGptAuth({ stateDir: await signedIn({ expiresAt: 1 }), agentNameHint: 'test', fetch: fetchNever })
+    const adapter = new ChatGptAdapter({ auth, fetch: fetchNever })
+    for (const model of ['gpt-6.2-astra-ultrafast', 'gpt-6.2-sol-ultrafast']) {
+      await assert.rejects(adapter.resolveModel('chatgpt', model), { code: 'chatgpt_ultrafast_disabled' })
+      await assert.rejects(adapter.stream('chatgpt', { provider: 'chatgpt', model, messages: [] }).next(), {
+        code: 'chatgpt_ultrafast_disabled',
+      })
+    }
+    assert.equal(fetches, 0)
+  })
+
+  it('filters synthetic and upstream-listed UltraFast aliases from the live cached roster', async () => {
+    const model = 'gpt-6.2-astra-ultrafast'
+    const endpointUrl = await endpoint({
+      listing: { models: ['gpt-6.2-astra', model, 'gpt-6.2-sol'].map(slug => ({ slug, visibility: 'list' })) },
+    })
+    let allowUltraFast = false
+    const adapter = new ChatGptAdapter({
+      auth: new ChatGptAuth({ stateDir: await signedIn(), agentNameHint: 'test' }),
+      baseUrl: endpointUrl.url,
+      allowUltraFast: () => allowUltraFast,
+    })
+    const ultraFastIds = async () => (await adapter.listModels()).filter(row => row.id.endsWith('-ultrafast')).map(row => row.id)
+    assert.deepEqual(await ultraFastIds(), [])
+    allowUltraFast = true
+    assert.deepEqual(await ultraFastIds(), [model, 'gpt-6.2-sol-ultrafast'])
+    allowUltraFast = false
+    assert.deepEqual(await ultraFastIds(), [])
+    await assert.rejects(adapter.resolveModel('chatgpt', model), { code: 'chatgpt_ultrafast_disabled' })
+    await assert.rejects(adapter.stream('chatgpt', { provider: 'chatgpt', model, messages: [] }).next(), {
+      code: 'chatgpt_ultrafast_disabled',
+    })
+    assert.equal(endpointUrl.paths.length, 1, 'only the initial roster request reached the server')
+  })
+
+  it('does not start an UltraFast request if permission is revoked during token acquisition', async (t) => {
+    let allowUltraFast = true
+    let authReached!: () => void
+    const authStarted = new Promise<void>(resolve => { authReached = resolve })
+    let releaseAuth!: () => void
+    const authReleased = new Promise<void>(resolve => { releaseAuth = resolve })
+    const auth = new ChatGptAuth({ stateDir: await signedIn(), agentNameHint: 'test' })
+    const usable = auth.usable.bind(auth)
+    t.mock.method(auth, 'usable', async () => {
+      authReached()
+      await authReleased
+      return await usable()
+    })
+    const endpointUrl = await endpoint()
+    const adapter = new ChatGptAdapter({ auth, baseUrl: endpointUrl.url, allowUltraFast: () => allowUltraFast })
+    const result = adapter.stream('chatgpt', { provider: 'chatgpt', model: 'gpt-6.2-astra-ultrafast', messages: [] }).next()
+    await authStarted
+    allowUltraFast = false
+    releaseAuth()
+    await assert.rejects(result, { code: 'chatgpt_ultrafast_disabled' })
+    assert.deepEqual(endpointUrl.paths, [])
+  })
+
+  it('does not renew credentials or resend an UltraFast request after opt-in is revoked', async (t) => {
+    let allowUltraFast = true
+    const auth = new ChatGptAuth({ stateDir: await signedIn(), agentNameHint: 'test' })
+    const renew = t.mock.method(auth, 'renew', async () => { throw new Error('renewal was not allowed') })
+    const endpointUrl = await endpoint({
+      onRequest: () => {
+        allowUltraFast = false
+        return { status: 401, body: { error: { code: 'invalid_token' } } }
+      },
+    })
+    const adapter = new ChatGptAdapter({ auth, baseUrl: endpointUrl.url, allowUltraFast: () => allowUltraFast })
+    await assert.rejects(adapter.stream('chatgpt', {
+      provider: 'chatgpt', model: 'gpt-6.2-sol-ultrafast', messages: [],
+    }).next(), { code: 'chatgpt_ultrafast_disabled' })
+    assert.equal(renew.mock.callCount(), 0)
+    assert.equal(endpointUrl.paths.length, 1)
   })
 
   it('serves a model the account does offer', async () => {

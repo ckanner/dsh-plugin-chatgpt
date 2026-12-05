@@ -7,6 +7,7 @@ import { ChatGptSession } from '../src/session.ts'
 import { ChatGptAuth } from '../src/auth/manager.ts'
 import { emptyDocument, writeDocument } from '../src/auth/store.ts'
 import type { ChatGptAdapter } from '../src/adapter.ts'
+import { bindUltraFastSettings } from '../src/ultrafast-settings.ts'
 import { idTokenClaims, jwt, startTokenServer, waitFor, type TokenServer } from './helpers.ts'
 
 const dirs: string[] = []
@@ -75,6 +76,47 @@ describe('ChatGptSession', () => {
     assert.equal(status.signedIn, false)
     assert.equal(status.pending, undefined)
     assert.deepEqual(status.accounts, [])
+  })
+
+  it('publishes the profile opt-in only after a successful native write', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'chatgpt-session-'))
+    dirs.push(dir)
+    let current: boolean | undefined
+    let writeFails = true
+    let announcements = 0
+    const settings = bindUltraFastSettings('chatgpt', () => ({
+      configure: () => () => {},
+      describe: () => [{ ns: 'chatgpt', revision: 0 }],
+      update: async (_ns, patch) => {
+        if (writeFails) throw new Error('internal path must not cross the wire')
+        current = patch.allowUltraFast === true
+      },
+    }), () => current)
+    const adapter = {
+      listModels: async () => settings.allowed() ? [{ id: 'gpt-6.2-astra-ultrafast' }] : [],
+    } as unknown as ChatGptAdapter
+    const auth = new ChatGptAuth({ stateDir: dir, agentNameHint: 'test' })
+    const session = new ChatGptSession(auth, adapter, {
+      ultraFastSettings: settings,
+      onRosterChanged: () => { announcements += 1 },
+    })
+    assert.equal((await session.status()).allowUltraFast, false)
+    assert.equal((await session.status()).allowUltraFastEditable, true)
+    await assert.rejects(session.setAllowUltraFast(true), /^Error: Could not save the UltraFast setting\./)
+    assert.equal((await session.status()).allowUltraFast, false)
+    assert.equal(announcements, 0)
+
+    writeFails = false
+    const enabled = await session.setAllowUltraFast(true)
+    assert.equal(enabled.allowUltraFast, true)
+    assert.deepEqual(enabled.roster, { count: 1 })
+    assert.equal(announcements, 1)
+    await session.setAllowUltraFast(true)
+    assert.equal(announcements, 1, 'a no-op does not invalidate the model catalog')
+    const disabled = await session.setAllowUltraFast(false)
+    assert.equal(disabled.allowUltraFast, false)
+    assert.deepEqual(disabled.roster, { count: 0 })
+    assert.equal(announcements, 2)
   })
 
   it('opens an attempt and reports where to send the browser', async () => {

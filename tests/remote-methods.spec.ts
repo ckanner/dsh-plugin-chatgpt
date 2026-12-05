@@ -139,6 +139,20 @@ describe('the client Remote table', () => {
     }
   })
 
+  it('declares a non-coercing boolean wire argument for the opt-in', () => {
+    const parameter = remoteContribution().descriptors.find(item => item.method === 'setAllowUltraFast')?.parameters[0]
+    assert.ok(parameter)
+    assert.equal(parameter.wire, 'value')
+    assert.deepEqual(parameter.codec.jsonSchema, { type: 'boolean' })
+    assert.equal(parameter.acceptsUndefined, undefined)
+    const codec = parameter.codec.create() as { parse(value: unknown): unknown }
+    assert.equal(codec.parse(true), true)
+    assert.equal(codec.parse(false), false)
+    for (const value of [undefined, null, 1, 'true', { value: true }]) {
+      assert.throws(() => codec.parse(value), TypeError)
+    }
+  })
+
   it('names each endpoint as the Gateway composes it', () => {
     const endpoints = remoteContribution().descriptors.map(d => `${d.namespace}/${d.method}`)
 
@@ -148,6 +162,7 @@ describe('the client Remote table', () => {
       'chatgpt/submit',
       'chatgpt/cancel',
       'chatgpt/signOut',
+      'chatgpt/setAllowUltraFast',
     ])
   })
 })
