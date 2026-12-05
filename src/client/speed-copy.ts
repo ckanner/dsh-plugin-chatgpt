@@ -2,7 +2,7 @@ import { useCallback, useSyncExternalStore } from 'react'
 
 export const SPEED_COPY = {
   en: {
-    label: 'Speed', normal: 'Normal', fast: 'Fast', ultrafast: 'UltraFast',
+    label: 'Speed', back: 'Back to model options', normal: 'Normal', fast: 'Fast', ultrafast: 'UltraFast',
     unavailable: 'UltraFast unavailable',
     fastNote: 'Fast may use more plan allowance.',
     ultraNote: 'UltraFast may use substantially more plan allowance and requires plan or workspace eligibility.',
@@ -13,7 +13,7 @@ export const SPEED_COPY = {
     stale: 'The model or its available speeds changed. Reopen the menu and try again.',
   },
   zh: {
-    label: '速度', normal: '标准', fast: 'Fast', ultrafast: 'UltraFast',
+    label: '速度', back: '返回模型设置', normal: '标准', fast: 'Fast', ultrafast: 'UltraFast',
     unavailable: 'UltraFast 不可用',
     fastNote: 'Fast 可能消耗更多套餐额度。',
     ultraNote: 'UltraFast 可能消耗显著更多的套餐额度，且需要符合套餐或工作区的使用条件。',

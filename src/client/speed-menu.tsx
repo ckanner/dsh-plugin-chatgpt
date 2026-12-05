@@ -1,5 +1,5 @@
 import type { CSSProperties, KeyboardEvent } from 'react'
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { unwrap } from './result.ts'
 import { type SpeedLocale, useSpeedCopy } from './speed-copy.ts'
 import { type ModelDirectory, type ModelDirectorySnapshot, type Speed, selectionPending, speedChoices, speedSelection } from './speed.ts'
@@ -25,7 +25,14 @@ const currentValueStyle: CSSProperties = {
   overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis',
 }
 
-/** A self-contained disclosure inside the host's root model menu. */
+// Cover the root pane inside its existing popover (not a second floating layer).
+// This keeps native outside-click handling, anchoring and viewport clamping.
+const panelStyle: CSSProperties = {
+  position: 'absolute', inset: 0, zIndex: 1, boxSizing: 'border-box', padding: 4,
+  background: 'var(--dsw-alias-bg-module-platform, Canvas)', borderRadius: 'inherit', overflowY: 'auto',
+}
+
+/** A second-level card inside the host's model popover. */
 export function SpeedMenu({ directory, locale, locked, dismiss, reportFailure, readAllowUltraFast }: SpeedSlotProps & {
   directory: ModelDirectory
   locale: SpeedLocale | undefined
@@ -39,6 +46,7 @@ export function SpeedMenu({ directory, locale, locked, dismiss, reportFailure, r
   const [saving, setSaving] = useState(false)
   const [allowedRoster, setAllowedRoster] = useState<ModelDirectorySnapshot['groups']>()
   const trigger = useRef<HTMLButtonElement>(null)
+  const back = useRef<HTMLButtonElement>(null)
   const rows = useRef(new Map<Speed, HTMLButtonElement>())
   const inFlight = useRef(false)
   const mounted = useRef(false)
@@ -65,9 +73,9 @@ export function SpeedMenu({ directory, locale, locked, dismiss, reportFailure, r
   }, [state.groups, readAllowUltraFast, ultraListed])
 
   const focusOption = useRef<Speed | undefined>(undefined)
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (expanded && focusOption.current !== undefined) {
-      (rows.current.get(focusOption.current) ?? rows.current.get('normal'))?.focus()
+      (rows.current.get(focusOption.current) ?? rows.current.get('normal') ?? back.current)?.focus()
       focusOption.current = undefined
     }
   }, [expanded])
@@ -94,18 +102,16 @@ export function SpeedMenu({ directory, locale, locked, dismiss, reportFailure, r
       event.preventDefault()
       event.stopPropagation()
       expand()
-    } else if (expanded && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+    } else if (expanded && ['ArrowDown', 'ArrowUp', 'Tab', 'Home', 'End'].includes(event.key)) {
       event.preventDefault()
       event.stopPropagation()
-      const options = choices.options.map(({ speed }) => rows.current.get(speed))
-      const current = options.findIndex(node => node === event.target)
-      const index = current < 0 ? (event.key === 'ArrowDown' ? 0 : options.length - 1)
-        : (current + options.length + (event.key === 'ArrowDown' ? 1 : -1)) % options.length
-      options[index]?.focus()
-    } else if (event.key === 'Tab') {
-      // Keep native Tab/Shift+Tab within/not within the inline controls, rather
-      // than letting the host treat it as activation on a registered root row.
-      event.stopPropagation()
+      const items = [back.current, ...choices.options.map(({ speed }) => rows.current.get(speed))]
+      const current = items.findIndex(node => node === event.target)
+      const forward = event.key === 'ArrowDown' || (event.key === 'Tab' && !event.shiftKey)
+      const index = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+        : current < 0 ? (forward ? 0 : items.length - 1)
+          : (current + items.length + (forward ? 1 : -1)) % items.length
+      items[index]?.focus()
     }
   }
 
@@ -137,17 +143,22 @@ export function SpeedMenu({ directory, locale, locked, dismiss, reportFailure, r
   }
 
   return (
-    <div role="none" onKeyDown={keyDown}>
+    <div role="none" onKeyDown={keyDown} style={expanded ? { minHeight: 34 * choices.options.length } : undefined}>
       <button
         ref={trigger} type="button" role="menuitem" data-testid="chatgpt-speed-trigger"
-        aria-expanded={expanded} aria-controls={expanded ? id : undefined} aria-disabled={blocked || undefined}
+        aria-haspopup="menu" aria-expanded={expanded} aria-controls={expanded ? id : undefined} aria-disabled={blocked || undefined}
+        tabIndex={expanded ? -1 : undefined}
         style={triggerStyle}
         onClick={() => { if (expanded) collapse(); else expand() }}
       >
-        <span>{t.label}</span><span style={currentValueStyle}>{currentLabel} <span aria-hidden="true">{expanded ? '⌄' : '›'}</span></span>
+        <span>{t.label}</span><span style={currentValueStyle}>{currentLabel} <span aria-hidden="true">›</span></span>
       </button>
       {expanded ? (
-        <div role="group" aria-label={t.label} id={id} style={{ paddingInlineStart: 8 }}>
+        <div role="menu" aria-label={t.label} id={id} data-testid="chatgpt-speed-card" style={panelStyle}>
+          <button ref={back} type="button" role="menuitem" aria-label={t.back}
+            data-testid="chatgpt-speed-back" style={{ ...triggerStyle, justifyContent: 'flex-start' }} onClick={collapse}>
+            <span aria-hidden="true">‹</span><span>{t.label}</span>
+          </button>
           {choices.options.map(({ speed }) => (
             <button
               key={speed}
