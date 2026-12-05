@@ -104,26 +104,25 @@ export const ROUTE_MAX_CONTEXT_WINDOW = 872_000
 export const ROUTE_MAX_OUTPUT_TOKENS = 128_000
 
 /**
- * Ultrafast service-tier variants of the current GPT-6.2 models.
- *
- * Ultrafast is a service tier, not a second model: the Responses route keeps the
- * base model id and adds `service_tier: "ultrafast"`. DSH's GenerateOptions has
- * no speed field, so the adapter exposes an explicit variant id and maps it back
- * to the base model on the wire.
+ * DSH selects service tiers through local model aliases. Use this exact allowlist
+ * for the roster, resolution and wire requests; a suffix alone is not a tier.
  */
-export const ULTRAFAST_VARIANTS = Object.freeze([
-  { id: 'gpt-6.2-astra-ultrafast', base: 'gpt-6.2-astra', name: 'GPT-6.2-Astra · UltraFast' },
-  { id: 'gpt-6.2-sol-ultrafast', base: 'gpt-6.2-sol', name: 'GPT-6.2-Sol · UltraFast' },
+export const SERVICE_TIER_VARIANTS = Object.freeze([
+  { id: 'gpt-6.2-astra-ultrafast', base: 'gpt-6.2-astra', name: 'GPT-6.2-Astra · UltraFast', tier: 'ultrafast' },
+  { id: 'gpt-6.2-sol-ultrafast', base: 'gpt-6.2-sol', name: 'GPT-6.2-Sol · UltraFast', tier: 'ultrafast' },
+  { id: 'gpt-6.2-astra-fast', base: 'gpt-6.2-astra', name: 'GPT-6.2-Astra · Fast', tier: 'priority' },
+  { id: 'gpt-6.2-sol-fast', base: 'gpt-6.2-sol', name: 'GPT-6.2-Sol · Fast', tier: 'priority' },
+  { id: 'gpt-6.1-terra-fast', base: 'gpt-6.1-terra', name: 'GPT-6.1-Terra · Fast', tier: 'priority' },
+  { id: 'gpt-6.1-sol-fast', base: 'gpt-6.1-sol', name: 'GPT-6.1-Sol · Fast', tier: 'priority' },
+  { id: 'gpt-6-astra-fast', base: 'gpt-6-astra', name: 'GPT-6-Astra · Fast', tier: 'priority' },
+  { id: 'gpt-6-sol-fast', base: 'gpt-6-sol', name: 'GPT-6-Sol · Fast', tier: 'priority' },
+  { id: 'gpt-6-luna-fast', base: 'gpt-6-luna', name: 'GPT-6-Luna · Fast', tier: 'priority' },
 ] as const)
 
-/** One Ultrafast variant, if the selected id names one. */
-export function ultrafastVariant(id: string): (typeof ULTRAFAST_VARIANTS)[number] | undefined {
-  return ULTRAFAST_VARIANTS.find(entry => entry.id === id)
-}
+export type ServiceTier = (typeof SERVICE_TIER_VARIANTS)[number]['tier']
 
-/** Whether an id is an advertised base model, not an Ultrafast variant. */
-export function isUltrafastBase(id: string): boolean {
-  return ULTRAFAST_VARIANTS.some(entry => entry.base === id)
+export function serviceTierVariant(id: string): (typeof SERVICE_TIER_VARIANTS)[number] | undefined {
+  return SERVICE_TIER_VARIANTS.find(entry => entry.id === id)
 }
 
 /** Whether an id was measured as servable on this route. */

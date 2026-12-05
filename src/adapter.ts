@@ -32,7 +32,7 @@ import type { ChatGptCredential } from './auth/credential.ts'
 import { RESOURCE } from './auth/protocol.ts'
 import type { ResponsesEvent } from './api/events.ts'
 import { describableModels, describeModel, effortLabel, type DescribedModel, type ListedModel } from './models/describe.ts'
-import { ROUTE_MAX_CONTEXT_WINDOW, ROUTE_MAX_OUTPUT_TOKENS, SERVED_MODELS, servedRecord, ULTRAFAST_VARIANTS, ultrafastVariant } from './models/served.ts'
+import { ROUTE_MAX_CONTEXT_WINDOW, ROUTE_MAX_OUTPUT_TOKENS, SERVED_MODELS, servedRecord, SERVICE_TIER_VARIANTS, serviceTierVariant } from './models/served.ts'
 import type { ChatGptAuth } from './auth/manager.ts'
 import { RefreshRefusedError } from './auth/refresh.ts'
 import { prepareImages } from './convert/images.ts'
@@ -111,6 +111,8 @@ export interface ChatGptAdapterOptions {
    * route serves, and hiding them hides capability the account already has.
    */
   includeUnlisted?: boolean
+  /** Live, explicit permission for the UltraFast service tier. Absent means off. */
+  allowUltraFast?: () => boolean
   /** Explicit DSH context budget takes precedence over catalog metadata; absent follows the default. */
   contextWindowLimit?: number | (() => number | undefined)
   /** Exact model IDs mapped to context budgets, taking precedence over the global budget. */
@@ -129,6 +131,7 @@ export interface ChatGptAdapterOptions {
   onListingRecovered?: () => void
   /** Optional host attachment service; required only when a request has images. */
   resolveAttachments?: () => unknown
+  isFastSession?: (sessionId: string, model: string) => boolean
 }
 
 /** One model as the harness reads a listing. */
@@ -345,11 +348,13 @@ export class ChatGptAdapter {
   private readonly fetch: typeof fetch | undefined
   private readonly displayName: string
   private readonly includeUnlisted: boolean
+  private readonly allowUltraFast: () => boolean
   private readonly contextWindowLimit: ChatGptAdapterOptions['contextWindowLimit']
   private readonly modelContextWindowLimits: ChatGptAdapterOptions['modelContextWindowLimits']
   private readonly now: () => number
   private readonly onListingRecovered: (() => void) | undefined
   private readonly resolveAttachments: (() => unknown) | undefined
+  private readonly isFastSession: NonNullable<ChatGptAdapterOptions['isFastSession']>
   private listing: { at: number, models: DescribedModel[] } | undefined
   /** Whether the most recent listing attempt failed, so the next success can announce it. */
   private listingFailed = false
@@ -363,11 +368,13 @@ export class ChatGptAdapter {
     this.fetch = options.fetch
     this.displayName = options.displayName ?? 'ChatGPT'
     this.includeUnlisted = options.includeUnlisted ?? true
+    this.allowUltraFast = options.allowUltraFast ?? (() => false)
     this.contextWindowLimit = options.contextWindowLimit
     this.modelContextWindowLimits = options.modelContextWindowLimits
     this.now = options.now ?? (() => Date.now())
     this.onListingRecovered = options.onListingRecovered
     this.resolveAttachments = options.resolveAttachments
+    this.isFastSession = options.isFastSession ?? (() => false)
   }
 
   /** The provider row this adapter describes. */
@@ -395,7 +402,7 @@ export class ChatGptAdapter {
    */
   async listModels(): Promise<readonly DescribedModel[]> {
     const cached = this.listing
-    if (cached !== undefined && this.now() - cached.at < LISTING_TTL_MS) return cached.models
+    if (cached !== undefined && this.now() - cached.at < LISTING_TTL_MS) return this.visibleModels(cached.models)
     // No account is an empty roster, not a failure: the route exists and is
     // waiting for a sign-in, and a throwing listing would make the selector
     // unusable before the first one.
@@ -431,7 +438,24 @@ export class ChatGptAdapter {
         // The models are already resolved and cached.
       }
     }
-    return models
+    return this.visibleModels(models)
+  }
+
+  /** Apply the live opt-in even to a cached or directly advertised alias. */
+  private visibleModels(models: readonly DescribedModel[]): readonly DescribedModel[] {
+    return models.filter(model => {
+      const tier = serviceTierVariant(model.id)?.tier
+      return tier === undefined || (tier === 'ultrafast' && this.allowUltraFast() === true)
+    })
+  }
+
+  /** Refuse stale session selections rather than silently requesting another tier. */
+  private permittedVariant(model: string): ReturnType<typeof serviceTierVariant> {
+    const variant = serviceTierVariant(model)
+    if (variant?.tier === 'ultrafast' && this.allowUltraFast() !== true) {
+      throw coded('UltraFast is disabled in ChatGPT settings. Select Standard or Fast, or explicitly enable UltraFast.', 'chatgpt_ultrafast_disabled')
+    }
+    return variant
   }
 
   /**
@@ -471,12 +495,12 @@ export class ChatGptAdapter {
       : []
     const available = [...advertised, ...extras]
     const presentIds = new Set(available.map(model => model.id))
-    const variants = ULTRAFAST_VARIANTS
-      .filter(entry => presentIds.has(entry.base) && !presentIds.has(entry.id))
+    const variants = SERVICE_TIER_VARIANTS
+      .filter(entry => entry.tier === 'ultrafast' && presentIds.has(entry.base) && !presentIds.has(entry.id))
       .map(entry => {
         const base = available.find(model => model.id === entry.base)
         /* c8 ignore next -- the filter above guarantees the base is present */
-        if (base === undefined) throw new Error('UltraFast base model disappeared from the roster')
+        if (base === undefined) throw new Error('Service-tier variant base model disappeared from the roster')
         return { ...base, id: entry.id, name: entry.name }
       })
     return [...available, ...variants]
@@ -523,8 +547,9 @@ export class ChatGptAdapter {
    * @returns the model's metadata.
    */
   async resolveModel(provider: string, model: string): Promise<HarnessResolvedModel> {
-    const variant = ultrafastVariant(model)
+    const variant = this.permittedVariant(model)
     const listed = (await this.listModels().catch(() => [])).find(entry => entry.id === model)
+    this.permittedVariant(model)
     const base = listed ?? describableModels([{ slug: variant?.base ?? model }])[0]
     /* c8 ignore next -- describableModels always answers for a non-empty slug */
     if (base === undefined) throw new Error(`no model named "${model}"`)
@@ -553,7 +578,9 @@ export class ChatGptAdapter {
    * @returns the chunks for one assistant turn.
    */
   async *stream(provider: string, request: HarnessRequest): AsyncGenerator<AdapterChunk, void, undefined> {
-    void provider
+    const variant = this.permittedVariant(request.model)
+    const tier = variant?.tier ?? (request.purpose === undefined && request.sessionId !== undefined
+      && this.isFastSession(request.sessionId, request.model) ? 'priority' : undefined)
     let translator: BlockTranslator
     let events: AsyncGenerator<ResponsesEvent, void, undefined>
     let primed: IteratorResult<ResponsesEvent>
@@ -564,22 +591,26 @@ export class ChatGptAdapter {
       })
       assertNotAborted(request.signal)
       ;({ events, primed, translator } = await withFreshGrant(
-        () => this.auth.usable(request.signal),
-        () => this.auth.renew(request.signal),
+        () => {
+          this.permittedVariant(request.model)
+          return this.auth.usable(request.signal)
+        },
+        () => {
+          this.permittedVariant(request.model)
+          return this.auth.renew(request.signal)
+        },
         // A generator is lazy, so a refused token would not surface until the
         // first read. Reading one step inside the retry is what lets the refusal
         // be answered here, before the caller has seen anything — and the event
         // that read produced is carried out, not discarded.
         async (credential) => {
           assertNotAborted(request.signal)
+          this.permittedVariant(request.model)
           const scope = accountScope(this.baseUrl ?? RESOURCE, credential)
           const translator = new BlockTranslator(scope === undefined ? undefined : { provider: request.provider, model: request.model, scope })
-          const variant = ultrafastVariant(request.model)
           const neutral = toNeutralRequest(request, scope)
-          if (variant !== undefined) {
-            neutral.model = variant.base
-            neutral.serviceTier = 'ultrafast'
-          }
+          if (variant !== undefined) neutral.model = variant.base
+          if (tier !== undefined) neutral.serviceTier = tier
           const started = streamTurn({
             accessToken: credential.accessToken,
             request: neutral,

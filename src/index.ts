@@ -15,7 +15,7 @@
  */
 
 import z, { type Volatile } from '@deepseek-ai/schemastery'
-import type { Context } from '@deepseek-ai/cordis'
+import type { Context, SettingsService } from '@deepseek-ai/cordis'
 import { LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm'
 import type {
   AdapterRegistrationHandle, DirectoryRegistrationHandle, GenerateOptions, StreamChunk,
@@ -27,6 +27,8 @@ import { ChatGptSession } from './session.ts'
 import type { AdapterChunk } from './convert/blocks.ts'
 import { requestOf } from './convert/harness.ts'
 import { createScopedFetch } from './http.ts'
+import { bindUltraFastSettings } from './ultrafast-settings.ts'
+import { bindFastSession } from './fast-session.ts'
 export { contentCapabilities } from './capabilities.ts'
 
 /**
@@ -53,6 +55,8 @@ export const Config = z.object({
   contextWindowLimit: z.number().step(1).min(1024).volatile(),
   /** Exact model IDs with budgets that override the global context budget. */
   modelContextWindowLimits: z.dict(z.number().step(1).min(1024)).volatile(),
+  /** Explicit opt-in to a separate (potentially more expensive) service tier. */
+  allowUltraFast: z.boolean().default(false).volatile(),
 })
 
 /** The configuration one installation supplies, as the harness resolves it. */
@@ -64,6 +68,7 @@ export type Config = {
   proxyUrl: Volatile<string>
   contextWindowLimit: Volatile<number>
   modelContextWindowLimits: Volatile<Record<string, number>>
+  allowUltraFast?: Volatile<boolean>
 }
 
 /** What this plugin calls itself in diagnostics. */
@@ -153,7 +158,12 @@ export class HarnessAdapter extends LlmAdapter {
   }
 
   override async resolveModel(provider: string, model: string): Promise<ReturnType<LlmAdapter['resolveModel']> extends Promise<infer T> ? T : never> {
-    return await this.inner.resolveModel(provider, model) as never
+    try {
+      return await this.inner.resolveModel(provider, model) as never
+    } catch (error) {
+      if (isCodedError(error)) throw asHostError(error, 'chatgpt_resolution_failed')
+      throw error
+    }
   }
 
   override async *stream(options: GenerateOptions): AsyncGenerator<StreamChunk, void, undefined> {
@@ -182,11 +192,22 @@ export class HarnessAdapter extends LlmAdapter {
 export function apply(ctx: Context, config: Config): void {
   // This plugin owns a provider row and a card on it, not a settings page of its
   // own; without this the harness would generate one for the schema above.
+  let settings: SettingsService | undefined
+  const ultraFastSettings = bindUltraFastSettings(ctx.fiber.entry?.options?.id, () => settings, () => config.allowUltraFast?.get())
   ctx.inject(['settings'], (child) => {
-    child.effect(() => child.settings.configure({ auto: false }, ctx.fiber))
+    child.effect(() => {
+      const service = child.settings
+      const dispose = service.configure({ auto: false }, ctx.fiber)
+      settings = service
+      return () => {
+        if (settings === service) settings = undefined
+        dispose()
+      }
+    })
   })
 
   const route = config.provider.get() ?? SETTINGS_NS
+  const fastSession = bindFastSession(name => ctx.get(name), route)
   const stateDir = config.stateDir.get()
   if (stateDir === undefined || stateDir.length === 0) {
     throw new Error('chatgpt: a state directory is required, so credentials have somewhere to live')
@@ -215,6 +236,8 @@ export function apply(ctx: Context, config: Config): void {
     displayName,
     contextWindowLimit: () => config.contextWindowLimit.get(),
     modelContextWindowLimits: () => config.modelContextWindowLimits.get(),
+    allowUltraFast: ultraFastSettings.allowed,
+    isFastSession: fastSession.enabled,
     // A listing that recovers must clear a cached provider failure in the
     // browser's model selector; see the callback's documentation.
     onListingRecovered: () => { ctx.emit('llm/adapters-updated') },
@@ -241,9 +264,10 @@ export function apply(ctx: Context, config: Config): void {
   // `chatgpt` namespace. Disposal is the parent's: the service lives and dies
   // with the plugin row that registered the route.
   const session = new ChatGptSession(auth, inner, {
+    ultraFastSettings,
     // What the browser model selector listens for. The account's roster arrives
     // after a sign-in that the selector slept through, so it has to be told.
     onRosterChanged: () => { ctx.emit('llm/adapters-updated') },
   })
-  new ChatGptController(ctx, session)
+  new ChatGptController(ctx, session, fastSession)
 }
