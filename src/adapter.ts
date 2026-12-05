@@ -131,6 +131,7 @@ export interface ChatGptAdapterOptions {
   onListingRecovered?: () => void
   /** Optional host attachment service; required only when a request has images. */
   resolveAttachments?: () => unknown
+  isFastSession?: (sessionId: string, model: string) => boolean
 }
 
 /** One model as the harness reads a listing. */
@@ -353,6 +354,7 @@ export class ChatGptAdapter {
   private readonly now: () => number
   private readonly onListingRecovered: (() => void) | undefined
   private readonly resolveAttachments: (() => unknown) | undefined
+  private readonly isFastSession: NonNullable<ChatGptAdapterOptions['isFastSession']>
   private listing: { at: number, models: DescribedModel[] } | undefined
   /** Whether the most recent listing attempt failed, so the next success can announce it. */
   private listingFailed = false
@@ -372,6 +374,7 @@ export class ChatGptAdapter {
     this.now = options.now ?? (() => Date.now())
     this.onListingRecovered = options.onListingRecovered
     this.resolveAttachments = options.resolveAttachments
+    this.isFastSession = options.isFastSession ?? (() => false)
   }
 
   /** The provider row this adapter describes. */
@@ -440,9 +443,10 @@ export class ChatGptAdapter {
 
   /** Apply the live opt-in even to a cached or directly advertised alias. */
   private visibleModels(models: readonly DescribedModel[]): readonly DescribedModel[] {
-    return this.allowUltraFast() === true
-      ? models
-      : models.filter(model => serviceTierVariant(model.id)?.tier !== 'ultrafast')
+    return models.filter(model => {
+      const tier = serviceTierVariant(model.id)?.tier
+      return tier === undefined || (tier === 'ultrafast' && this.allowUltraFast() === true)
+    })
   }
 
   /** Refuse stale session selections rather than silently requesting another tier. */
@@ -492,7 +496,7 @@ export class ChatGptAdapter {
     const available = [...advertised, ...extras]
     const presentIds = new Set(available.map(model => model.id))
     const variants = SERVICE_TIER_VARIANTS
-      .filter(entry => presentIds.has(entry.base) && !presentIds.has(entry.id))
+      .filter(entry => entry.tier === 'ultrafast' && presentIds.has(entry.base) && !presentIds.has(entry.id))
       .map(entry => {
         const base = available.find(model => model.id === entry.base)
         /* c8 ignore next -- the filter above guarantees the base is present */
@@ -575,6 +579,8 @@ export class ChatGptAdapter {
    */
   async *stream(provider: string, request: HarnessRequest): AsyncGenerator<AdapterChunk, void, undefined> {
     const variant = this.permittedVariant(request.model)
+    const tier = variant?.tier ?? (request.purpose === undefined && request.sessionId !== undefined
+      && this.isFastSession(request.sessionId, request.model) ? 'priority' : undefined)
     let translator: BlockTranslator
     let events: AsyncGenerator<ResponsesEvent, void, undefined>
     let primed: IteratorResult<ResponsesEvent>
@@ -603,10 +609,8 @@ export class ChatGptAdapter {
           const scope = accountScope(this.baseUrl ?? RESOURCE, credential)
           const translator = new BlockTranslator(scope === undefined ? undefined : { provider: request.provider, model: request.model, scope })
           const neutral = toNeutralRequest(request, scope)
-          if (variant !== undefined) {
-            neutral.model = variant.base
-            neutral.serviceTier = variant.tier
-          }
+          if (variant !== undefined) neutral.model = variant.base
+          if (tier !== undefined) neutral.serviceTier = tier
           const started = streamTurn({
             accessToken: credential.accessToken,
             request: neutral,

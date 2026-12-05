@@ -97,6 +97,8 @@ interface SignOutOutcome {
 interface ChatGptRemote {
   status(): Promise<RemoteResult<StatusView>>
   setAllowUltraFast?(value: boolean): Promise<RemoteResult<StatusView>>
+  fastEnabled?(sessionId: string, model: string): Promise<RemoteResult<boolean>>
+  setFastEnabled?(sessionId: string, model: string, value: boolean): Promise<RemoteResult<boolean>>
   begin(): Promise<RemoteResult<StatusView>>
   submit(value: string): Promise<RemoteResult<StatusView>>
   cancel(): Promise<RemoteResult<StatusView>>
@@ -182,19 +184,32 @@ export function apply(ctx: ClientContext): void {
   ))
 
   // Optional and session-scoped. An old ModelSelect never declares this slot;
-  // that must not affect the login card or the directly selectable Fast models.
+  // that must not affect the login card.
   const readAllowUltraFast = async () => {
     const remote = remoteNow(ctx)
     return remote === undefined ? false : unwrap(await remote.status()).allowUltraFast === true
   }
-  ctx.slots.inject(SPEED_SLOT, () => ctx.slots.register<SpeedSlotProps, { directory: ModelDirectory | undefined }>(
+  const fastControl = {
+    async read(sessionId: string, model: string) {
+      const remote = await waitForRemote(ctx)
+      if (!remote.fastEnabled) throw new Error('Fast controls are not available on this host.')
+      return unwrap(await remote.fastEnabled(sessionId, model))
+    },
+    async write(sessionId: string, model: string, value: boolean) {
+      const remote = await waitForRemote(ctx)
+      if (!remote.setFastEnabled) throw new Error('Fast controls are not available on this host.')
+      return unwrap(await remote.setFastEnabled(sessionId, model, value))
+    },
+  }
+  ctx.slots.inject(SPEED_SLOT, () => ctx.slots.register<SpeedSlotProps, { sessionId: string, directory: ModelDirectory | undefined }>(
     {
       name: SPEED_SLOT,
       id: 'dsh-plugin-chatgpt.speed',
-      inject: sessionId => ({ directory: speedDirectory(ctx, sessionId) }),
+      inject: sessionId => ({ sessionId, directory: speedDirectory(ctx, sessionId) }),
     },
     props => props.directory === undefined || typeof props.dismiss !== 'function' || typeof props.reportFailure !== 'function'
-      ? null : <SpeedMenu {...props} directory={props.directory} locale={speedLocale(ctx)} readAllowUltraFast={readAllowUltraFast} />,
+      ? null : <SpeedMenu {...props} directory={props.directory} locale={speedLocale(ctx)} readAllowUltraFast={readAllowUltraFast}
+        fastControl={fastControl} />,
   ))
 }
 

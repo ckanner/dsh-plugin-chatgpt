@@ -96,9 +96,9 @@ auth.adopt(credential)
 
 模型元数据来自账号列表。内置目录现已描述 **GPT-6.2 Astra** 与 **GPT-6.2 Sol**（`gpt-6.2-astra`、`gpt-6.2-sol`）的 1,050,000 token 上下文、128,000 token 输出上限和推理级别；当登录账号的目录公布这些模型时，它们会出现在选择器中。适配器默认跟随各模型在账号目录中声明的上下文窗口，并在目录刷新时采用更新值。可用 `contextWindowLimit` 设置全局预算，或用 `modelContextWindowLimits` 为指定模型设置预算；显式配置会按填写的值采用。登录仍在这一行的卡片上。
 
-在支持模型菜单扩展的 DSH 版本中，从对话模型菜单打开 **速度**。**标准（Normal）** 选择基础模型，不指定 `service_tier`；**Fast** 选择 `-fast` 变体（例如 `gpt-6.1-terra-fast`），发送 `service_tier: "priority"`。列出基础模型时，GPT-6.2 Astra、Sol，GPT-6.1 Terra、Sol，以及 GPT-6 Astra、Sol、Luna 提供 Fast 选项。切换速度不会改变推理强度。
+在支持模型菜单扩展的 DSH 版本中，从对话模型菜单打开 **速度**。**标准（Normal）** 不指定 `service_tier`；**Fast** 保持基础模型不变，在当前会话的普通请求中发送 `service_tier: "priority"`。模型列表不再显示独立的 Fast 卡片。列出基础模型时，GPT-6.2 Astra、Sol，GPT-6.1 Terra、Sol，以及 GPT-6 Astra、Sol、Luna 提供 Fast。Fast 不改变推理强度或全局默认模型，Host 重启后恢复标准。如果旧版本保存了 `-fast` 别名，请重新选择基础模型，再使用速度菜单。
 
-**UltraFast 默认关闭。** 如需开放该档，请在 **设置 → 模型** 的 ChatGPT 卡片中打开 **UltraFast 可用**。此档会大幅加快额度消耗。打开开关不会自动选择 UltraFast，也不会授予账号权限。支持的 UltraFast 变体会发送 `service_tier: "ultrafast"`。开关关闭时，插件会隐藏这些变体并拒绝 UltraFast 请求，包括之前选中过 UltraFast 的旧会话；请重新选择标准或 Fast 后继续。不支持速度菜单的旧版 DSH 仍可从模型选择器直接选择已启用的变体。参见 [OpenAI 速度说明](https://learn.chatgpt.com/docs/agent-configuration/speed)。
+**UltraFast 默认关闭。** 如需开放该档，请在 **设置 → 模型** 的 ChatGPT 卡片中打开 **UltraFast 可用**。此档会大幅加快额度消耗。打开开关不会自动选择 UltraFast，也不会授予账号权限。支持的 UltraFast 变体会发送 `service_tier: "ultrafast"`。开关关闭时，插件会隐藏这些变体并拒绝 UltraFast 请求，包括之前选中过 UltraFast 的旧会话；请重新选择标准或 Fast 后继续。不支持速度菜单的旧版 DSH 不提供 Fast 入口，但仍可从模型选择器直接选择已启用的 UltraFast 变体。参见 [OpenAI 速度说明](https://learn.chatgpt.com/docs/agent-configuration/speed)。
 
 例如，在插件配置中加入以下字段，即可把没有单独配置的模型的 DSH 上下文预算设为 1,000,000 token，即使目录声明的最大值是 872,000 也不会缩小。删除此字段后，这些模型恢复账号默认值。这些设置与 Codex 配置相互独立。DSH 仍会为压缩预留空间；它们不会改变服务端的请求限制。
 

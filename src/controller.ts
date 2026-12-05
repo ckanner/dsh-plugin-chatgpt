@@ -19,6 +19,7 @@
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { ChatGptSession, ChatGptSignOutOutcome, ChatGptStatusView } from './session.ts'
 import { UltraFastSettingsError } from './ultrafast-settings.ts'
+import type { FastSession } from './fast-session.ts'
 
 export type { ChatGptPendingView, ChatGptSignOutOutcome, ChatGptStatusView } from './session.ts'
 
@@ -30,7 +31,7 @@ export class ChatGptController extends TypertRemoteService {
    * @param ctx - the plugin context.
    * @param session - the state machine this service carries.
    */
-  constructor(ctx: unknown, session: ChatGptSession) {
+  constructor(ctx: unknown, session: ChatGptSession, private readonly fastSession?: FastSession) {
     super(ctx, 'chatgptController', { namespace: 'chatgpt' })
     this.session = session
   }
@@ -94,5 +95,23 @@ export class ChatGptController extends TypertRemoteService {
       if (!(error instanceof UltraFastSettingsError)) throw error
       throw new RemoteError('chatgpt/settings-write-failed', error.message, {})
     }
+  }
+
+  @Remote
+  async fastEnabled(sessionId: string, model: string): Promise<boolean> {
+    return await this.fastControl().access(sessionId, model)
+  }
+
+  @Remote
+  async setFastEnabled(sessionId: string, model: string, value: boolean): Promise<boolean> {
+    if (typeof value !== 'boolean') throw new RemoteError('chatgpt/speed-invalid', 'Expected a boolean speed setting.', {})
+    return await this.fastControl().access(sessionId, model, value)
+  }
+
+  private fastControl(): FastSession {
+    if (this.ctx.invocation?.peer?.principal?.kind !== 'owner' || this.fastSession === undefined) {
+      throw new RemoteError('chatgpt/speed-unavailable', 'Fast controls require an owner connection.', {})
+    }
+    return this.fastSession
   }
 }

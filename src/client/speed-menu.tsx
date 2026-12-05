@@ -33,7 +33,9 @@ const panelStyle: CSSProperties = {
 }
 
 /** A second-level card inside the host's model popover. */
-export function SpeedMenu({ directory, locale, locked, dismiss, reportFailure, readAllowUltraFast }: SpeedSlotProps & {
+export function SpeedMenu({ directory, locale, locked, dismiss, reportFailure, readAllowUltraFast, sessionId, fastControl }: SpeedSlotProps & {
+  sessionId: string
+  fastControl: { read(id: string, model: string): Promise<boolean>, write(id: string, model: string, value: boolean): Promise<boolean> }
   directory: ModelDirectory
   locale: SpeedLocale | undefined
   readAllowUltraFast(): Promise<boolean>
@@ -52,7 +54,10 @@ export function SpeedMenu({ directory, locale, locked, dismiss, reportFailure, r
   const mounted = useRef(false)
   const id = useId()
   const allowed = state.groups === allowedRoster
-  const choices = speedChoices(state, allowed)
+  const [fast, setFast] = useState<{ model: string, enabled: boolean }>()
+  const model = state.current?.model
+  const choices = speedChoices(state, allowed, fast?.model === model && fast?.enabled === true)
+  const fastModel = choices?.options[0]?.model === model ? model : undefined
   const ultraListed = choices?.ultraListed === true
   const blocked = locked || saving || selectionPending(state)
 
@@ -71,6 +76,15 @@ export function SpeedMenu({ directory, locale, locked, dismiss, reportFailure, r
     }, () => { if (active) setAllowedRoster(undefined) })
     return () => { active = false }
   }, [state.groups, readAllowUltraFast, ultraListed])
+
+  useEffect(() => {
+    if (fastModel === undefined) return
+    let active = true
+    void fastControl.read(sessionId, fastModel).then(enabled => {
+      if (active && !inFlight.current) setFast({ model: fastModel, enabled })
+    }, () => { if (active && !inFlight.current) setFast(undefined) })
+    return () => { active = false }
+  }, [fastControl, fastModel, sessionId, expanded])
 
   const focusOption = useRef<Speed | undefined>(undefined)
   useLayoutEffect(() => {
@@ -123,16 +137,22 @@ export function SpeedMenu({ directory, locale, locked, dismiss, reportFailure, r
       reportFailure(t.stale)
       return
     }
-    if (selected.model === latest.current?.model) {
+    if (speed === 'ultrafast' && selected.model === latest.current?.model) {
       collapse()
       return
     }
     inFlight.current = true
     setSaving(true)
     try {
-      const result = await directory.select(selected)
-      if (result === undefined) throw new Error(t.stale)
-      unwrap(result)
+      if (selected.model !== latest.current?.model) {
+        const result = await directory.select(selected)
+        if (result === undefined) throw new Error(t.stale)
+        unwrap(result)
+      }
+      if (speed !== 'ultrafast') {
+        const enabled = await fastControl.write(sessionId, selected.model, speed === 'fast')
+        if (mounted.current) setFast({ model: selected.model, enabled })
+      }
       if (mounted.current) dismiss()
     } catch (error) {
       if (mounted.current) reportFailure(`${t.selectFailed}: ${error instanceof Error ? error.message : String(error)}`)

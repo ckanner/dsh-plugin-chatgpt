@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-Add explicit Fast variants for seven GPT-6 family models. Selecting Fast requests
-`service_tier: "priority"`; Normal omits the tier. Switch speeds from the ChatGPT
-model menu where the host supports it. UltraFast is disabled by default and can
-be enabled explicitly in the ChatGPT provider card.
+Add a Fast speed option for seven GPT-6 family models without separate Fast
+model cards. Selecting Fast requests `service_tier: "priority"` for ordinary
+turns in the current session; Normal omits the tier. Switch speeds from the
+ChatGPT model menu where the host supports it. UltraFast is disabled by default
+and can be enabled explicitly in the ChatGPT provider card.
 
 ## 0.1.23
 

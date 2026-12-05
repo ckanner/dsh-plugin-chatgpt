@@ -56,6 +56,8 @@ export const REMOTE_METHODS: readonly RemoteMethod[] = [
   { method: 'cancel', parameters: [] },
   { method: 'signOut', parameters: [{ wire: 'subject', optional: true }] },
   { method: 'setAllowUltraFast', parameters: [{ wire: 'value', kind: 'boolean' }] },
+  { method: 'fastEnabled', parameters: [{ wire: 'sessionId' }, { wire: 'model' }] },
+  { method: 'setFastEnabled', parameters: [{ wire: 'sessionId' }, { wire: 'model' }, { wire: 'value', kind: 'boolean' }] },
 ]
 
 /** The Cordis service key the controller registers, and the descriptor's service field. */

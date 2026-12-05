@@ -28,6 +28,7 @@ import type { AdapterChunk } from './convert/blocks.ts'
 import { requestOf } from './convert/harness.ts'
 import { createScopedFetch } from './http.ts'
 import { bindUltraFastSettings } from './ultrafast-settings.ts'
+import { bindFastSession } from './fast-session.ts'
 export { contentCapabilities } from './capabilities.ts'
 
 /**
@@ -206,6 +207,7 @@ export function apply(ctx: Context, config: Config): void {
   })
 
   const route = config.provider.get() ?? SETTINGS_NS
+  const fastSession = bindFastSession(name => ctx.get(name), route)
   const stateDir = config.stateDir.get()
   if (stateDir === undefined || stateDir.length === 0) {
     throw new Error('chatgpt: a state directory is required, so credentials have somewhere to live')
@@ -235,6 +237,7 @@ export function apply(ctx: Context, config: Config): void {
     contextWindowLimit: () => config.contextWindowLimit.get(),
     modelContextWindowLimits: () => config.modelContextWindowLimits.get(),
     allowUltraFast: ultraFastSettings.allowed,
+    isFastSession: fastSession.enabled,
     // A listing that recovers must clear a cached provider failure in the
     // browser's model selector; see the callback's documentation.
     onListingRecovered: () => { ctx.emit('llm/adapters-updated') },
@@ -266,5 +269,5 @@ export function apply(ctx: Context, config: Config): void {
     // after a sign-in that the selector slept through, so it has to be told.
     onRosterChanged: () => { ctx.emit('llm/adapters-updated') },
   })
-  new ChatGptController(ctx, session)
+  new ChatGptController(ctx, session, fastSession)
 }
