@@ -13,6 +13,7 @@
 import { isCodedError, type ChatGptAdapter } from './adapter.ts'
 import type { ChatGptAuth } from './auth/manager.ts'
 import type { SignInAttempt } from './auth/sign-in.ts'
+import { UltraFastSettingsError, type UltraFastSettings } from './ultrafast-settings.ts'
 
 /** An attempt the page can finish. */
 export interface ChatGptPendingView {
@@ -42,6 +43,10 @@ export interface ChatGptStatusView {
   signedIn: boolean
   /** Whether a grant exists but plan usage was not authorized. */
   planUsageDenied: boolean
+  /** Effective per-plugin opt-in for explicit UltraFast models. */
+  allowUltraFast: boolean
+  /** Whether this host can persist opt-in changes via its Settings service. */
+  allowUltraFastEditable: boolean
   /** The active account's email, when the ID token carried one. */
   email?: string
   /** The active account's ChatGPT plan, when known. */
@@ -88,6 +93,7 @@ export interface ChatGptSessionOptions {
    * are being served and simply never appear.
    */
   onRosterChanged?: () => void
+  ultraFastSettings?: UltraFastSettings
 }
 
 /**
@@ -101,6 +107,7 @@ export class ChatGptSession {
   private readonly auth: ChatGptAuth
   private readonly adapter: ChatGptAdapter
   private readonly onRosterChanged: () => void
+  private readonly ultraFastSettings: UltraFastSettings | undefined
   private pending: SignInAttempt | undefined
   private lastError: string | undefined
   private completing: Promise<void> | undefined
@@ -114,6 +121,18 @@ export class ChatGptSession {
     this.auth = auth
     this.adapter = adapter
     this.onRosterChanged = options.onRosterChanged ?? (() => {})
+    this.ultraFastSettings = options.ultraFastSettings
+  }
+
+  /** Save the opt-in before notifying all clients that their model roster changed. */
+  async setAllowUltraFast(value: boolean): Promise<ChatGptStatusView> {
+    if (this.ultraFastSettings === undefined) {
+      throw new UltraFastSettingsError('ChatGPT settings are not available on this host.')
+    }
+    if (await this.ultraFastSettings.set(value)) {
+      try { this.onRosterChanged() } catch { /* The setting is already saved. */ }
+    }
+    return await this.status()
   }
 
   /** What the card should render now, including what the account can serve. */
@@ -124,6 +143,8 @@ export class ChatGptSession {
     const needsSignIn = roster.needsSignIn === true
     return {
       ...status,
+      allowUltraFast: this.ultraFastSettings?.allowed() === true,
+      allowUltraFastEditable: this.ultraFastSettings?.editable() === true,
       // A stored grant with dead refresh rights is not usable plan access; the
       // card must offer a new sign-in instead of a green "Signed in" tag.
       ...needsSignIn ? { signedIn: false, needsSignIn: true } : {},

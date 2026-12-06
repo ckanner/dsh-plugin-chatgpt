@@ -28,8 +28,14 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     namespace?: string
   }
 
+  /** An expected Remote failure whose message is safe to show to a caller. */
+  export class RemoteError extends Error {
+    constructor(code: string, message: string, details?: Record<string, unknown>)
+  }
+
   /** Cordis service base that exposes its methods through the Typert gateway. */
   export abstract class TypertRemoteService<out T = never> {
+    protected readonly ctx: { invocation?: { peer: { principal: { kind: string } } } }
     /**
      * @param ctx - owning context.
      * @param serviceKey - Cordis service key and default wire namespace.

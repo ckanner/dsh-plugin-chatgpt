@@ -20,7 +20,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
   import type { ReactNode } from 'react'
 
   /** One entry's registration options, discriminated by the slot's kind. */
-  export interface SlotRegistrationOptions {
+  export interface SlotRegistrationOptions<Injected extends object> {
     /** Exact slot key this entry registers into. */
     name: string
     /** Cell key a `keyed` slot dispatches by. */
@@ -33,12 +33,16 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
     label?: () => string
     /** Locale namespace this entry's text belongs to. */
     locale?: string
+    /** Bind a session-scoped contribution to its owner session. */
+    inject?: (sessionId: string) => Injected
   }
 
   /** The browser slot registry. */
   export interface SlotRegistry {
     /** Register a renderer for one exact slot occurrence. */
-    register(options: SlotRegistrationOptions, render: () => ReactNode): () => void
+    register<Shared extends object = {}, Injected extends object = {}>(
+      options: SlotRegistrationOptions<Injected>, render: (props: Shared & Injected) => ReactNode,
+    ): () => void
     /**
      * Run `register` for every occurrence of one slot key.
      * @param name - the slot key.

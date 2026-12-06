@@ -34,18 +34,22 @@ const RESULT_CODEC = { mode: 'src-json' as const }
 /**
  * A codec both validators accept, for one argument.
  *
- * `create` is never invoked on this side — the Gateway builds calls from the
- * declared wire names and sends JSON — so it returns a permissive parser rather
- * than a false claim about a schema this plugin has no way to express.
+ * The Gateway builds calls from the declared wire names. The opt-in descriptor
+ * also describes its boolean shape; the Host still owns input validation.
  *
  * @param typeSymbol - the name the registry records for this argument's type.
+ * @param kind - when specified, the required wire value type.
  * @returns the codec.
  */
-function parameterCodec(typeSymbol: string): { mode: 'strict', typeSymbol: string, create: () => unknown } {
+function parameterCodec(typeSymbol: string, kind?: 'boolean'): RemoteDescriptor['parameters'][number]['codec'] {
   return {
     mode: 'strict',
     typeSymbol,
-    create: () => ({ parse: (value: unknown) => value }),
+    ...kind === 'boolean' ? { jsonSchema: { type: 'boolean' as const } } : {},
+    create: () => ({ parse: (value: unknown) => {
+      if (kind === 'boolean' && typeof value !== 'boolean') throw new TypeError('expected a boolean')
+      return value
+    } }),
   }
 }
 
@@ -60,7 +64,7 @@ interface RemoteDescriptor {
     name: string
     wire: string
     source: 'json'
-    codec: { mode: 'strict', typeSymbol: string, create: () => unknown }
+    codec: { mode: 'strict', typeSymbol: string, create: () => unknown, jsonSchema?: { type: 'boolean' } }
     /** Present when the Host declares the argument optional. */
     acceptsUndefined?: true
   }[]
@@ -92,11 +96,11 @@ export function remoteContribution(): RemoteContribution {
       namespace: REMOTE_NAMESPACE,
       method,
       invocation: { kind: 'direct' as const },
-      parameters: parameters.map(({ wire, optional }) => ({
+      parameters: parameters.map(({ wire, optional, kind }) => ({
         name: wire,
         wire,
         source: 'json' as const,
-        codec: parameterCodec(`${PACKAGE}#${REMOTE_NAMESPACE}/${method}:${wire}`),
+        codec: parameterCodec(`${PACKAGE}#${REMOTE_NAMESPACE}/${method}:${wire}`, kind),
         ...optional === true ? { acceptsUndefined: true as const } : {},
       })),
       result: RESULT_CODEC,

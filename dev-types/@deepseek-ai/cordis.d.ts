@@ -34,6 +34,8 @@ declare module '@deepseek-ai/cordis' {
      * @returns a disposer.
      */
     configure(presentation: { auto?: boolean }, owner?: Fiber): () => void
+    describe(options?: { redactSecrets?: boolean }): readonly { ns: string, revision: number }[]
+    update(ns: string, patch: Record<string, unknown>, expectedRevision?: number): Promise<void>
   }
 
   /** The plugin context, narrowed to the services this plugin consumes. */
