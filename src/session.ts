@@ -116,6 +116,14 @@ export class ChatGptSession {
     this.onRosterChanged = options.onRosterChanged ?? (() => {})
   }
 
+  /** Refresh both the account listing and the selector's separate host cache. */
+  async refreshModels(): Promise<ChatGptStatusView> {
+    this.adapter.forgetListing()
+    const status = await this.status()
+    if (status.signedIn && status.roster?.error === undefined) this.onRosterChanged()
+    return status
+  }
+
   /** What the card should render now, including what the account can serve. */
   async status(): Promise<ChatGptStatusView> {
     const status = this.auth.status()

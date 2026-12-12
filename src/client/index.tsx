@@ -66,6 +66,7 @@ interface SignOutOutcome {
 /** The Remote surface this card calls, as the Gateway actually resolves it. */
 interface ChatGptRemote {
   status(): Promise<RemoteResult<StatusView>>
+  refreshModels(): Promise<RemoteResult<StatusView>>
   begin(): Promise<RemoteResult<StatusView>>
   submit(value: string): Promise<RemoteResult<StatusView>>
   cancel(): Promise<RemoteResult<StatusView>>
@@ -292,6 +293,16 @@ export function ChatGptCard({ ctx, mounting }: { ctx: ClientContext, mounting: P
             </Fact>
           )}
           <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.25rem' }}>
+            {status.signedIn ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={() => { void act(remote => remote.refreshModels()) }}
+              >
+                Refresh models
+              </Button>
+            ) : null}
             <Button
               variant="outline"
               size="sm"

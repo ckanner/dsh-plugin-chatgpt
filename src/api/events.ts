@@ -19,7 +19,7 @@
  * @module dsh-plugin-chatgpt-subscription/api/events
  */
 
-import { outputItem, outputItems, type OutputItem } from '../convert/replay.ts'
+import { outputItem, outputItems, type ReplayItem } from '../convert/replay.ts'
 
 export interface WireIdentity {
   index?: number
@@ -30,11 +30,11 @@ export interface WireIdentity {
 export type ResponsesEvent =
   | ({ kind: 'text', delta: string } & WireIdentity)
   | ({ kind: 'reasoning', delta: string } & WireIdentity)
-  | ({ kind: 'itemStart' | 'itemEnd', item: OutputItem } & WireIdentity)
+  | ({ kind: 'itemStart' | 'itemEnd', item: ReplayItem } & WireIdentity)
   | ({ kind: 'toolCallStart', callId: string, name: string } & WireIdentity)
   | ({ kind: 'toolCallDelta', delta: string } & WireIdentity)
   | ({ kind: 'toolCallEnd', arguments: string } & WireIdentity)
-  | { kind: 'completed', responseId?: string, usage?: ResponsesUsage, output?: OutputItem[] }
+  | { kind: 'completed', responseId?: string, usage?: ResponsesUsage, output?: ReplayItem[] }
   | { kind: 'incomplete', reason: string, usage?: ResponsesUsage }
   | { kind: 'failed', code: string, message: string, terminal: boolean, usage?: ResponsesUsage }
   | { kind: 'unknown', type: string }

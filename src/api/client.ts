@@ -114,9 +114,8 @@ export async function listModels(
     throw errorOf(await response.text().catch(() => ''), response.status)
   }
   const parsed = (await response.json()) as unknown
-  const entries = typeof parsed === 'object' && parsed !== null
-    ? (parsed as Record<string, unknown>)['models']
-    : undefined
+  const listing = typeof parsed === 'object' && parsed !== null ? parsed as Record<string, unknown> : {}
+  const entries = listing['models'] ?? listing['data']
   if (!Array.isArray(entries)) return []
   const models: ListedModel[] = []
   for (const entry of entries) {
@@ -125,6 +124,7 @@ export async function listModels(
     const slug = record['slug'] ?? record['id']
     if (typeof slug !== 'string' || slug.length === 0) continue
     const displayName = record['display_name']
+    const maxTokens = record['max_output_tokens']
     const visibility = record['visibility']
     const description = record['description']
     models.push({
@@ -137,6 +137,7 @@ export async function listModels(
       // modalities all arrive here. Carrying them through is what keeps a model
       // this account can actually call from being described by a guess.
       ...typeof record['context_window'] === 'number' ? { contextWindow: record['context_window'] } : {},
+      ...typeof maxTokens === 'number' && Number.isSafeInteger(maxTokens) && maxTokens > 0 ? { maxTokens } : {},
       ...typeof record['max_context_window'] === 'number' ? { maxContextWindow: record['max_context_window'] } : {},
       ...Array.isArray(record['input_modalities'])
         ? { inputModalities: record['input_modalities'].filter((value): value is string => typeof value === 'string') }
@@ -193,7 +194,15 @@ export async function* streamTurn(options: StreamTurnOptions): AsyncGenerator<Re
     assertNotAborted(options.signal)
   }
   if (!response.ok) {
-    throw errorOf(await response.text().catch(() => ''), response.status)
+    const error = errorOf(await response.text().catch(() => ''), response.status)
+    if (options.request.reasoningEffort === 'persistent' && response.status === 400 && /\bclock\b/i.test(error.message)) {
+      throw new ApiError(
+        'Persistent reasoning requires the hosted clock tool. This ChatGPT endpoint rejected it. '
+          + 'Select a fixed effort such as Max to retry. ' + error.message,
+        'chatgpt_persistent_unavailable', response.status,
+      )
+    }
+    throw error
   }
   if (response.body === null) {
     throw new ApiError('the endpoint returned no response body', 'empty_stream', response.status)

@@ -1,19 +1,9 @@
 /**
  * Describing the models an account may use.
  *
- * Two facts come from two different places and neither source has both. The
- * subscription endpoint is authoritative about *availability* — it answers what
- * this exact account on this exact plan may call right now — but it describes a
- * model with a slug and a display name and nothing else. The bundled catalog
- * knows capacities and reasoning spellings but cannot know what a given account
- * is entitled to.
- *
- * So availability always comes from the account, and metadata is filled in from
- * the catalog by exact id. A model the catalog has never heard of is not
- * dropped: it is still callable, and a plausible default beats refusing to show
- * a model the account can demonstrably use. The unknown case is where the
- * shipped `catalog.json` earns its keep, and a model that stays unknown is
- * visible as exactly that.
+ * The live listing supplies account-specific defaults and capabilities.
+ * The bundled catalog fills gaps and describes directly requested models
+ * when the listing is offline. An unknown model never needs a local entry.
  *
  * @module dsh-plugin-chatgpt/models/describe
  */
@@ -39,6 +29,8 @@ export interface ListedModel {
   description?: string
   /** Context capacity the endpoint reports for this model. */
   contextWindow?: number
+  /** Output budget when supplied by the account listing. */
+  maxTokens?: number
   /** The largest context the model can be extended to, when it says. */
   maxContextWindow?: number
   /** Accepted request modalities. */
@@ -56,13 +48,13 @@ export interface DescribedModel {
   contextWindow: number
   /** Catalog maximum metadata; this plugin does not clamp explicit context overrides to it. */
   maxContextWindow?: number
-  /** Output cap, known only from the bundled catalog. */
+  /** Output cap, when known. */
   maxTokens?: number
   /** One-line description from the endpoint. */
   description?: string
   input: readonly ('text' | 'image')[]
   /** Selectable reasoning efforts, adapter-preferred order; absent when the model does not reason. */
-  reasoningEfforts?: readonly { id: string, name: string }[]
+  reasoningEfforts?: readonly { id: string, name: string, description?: string }[]
   /** The effort a request omits an explicit choice for. */
   defaultReasoningEffort?: string
   /**
@@ -97,9 +89,6 @@ const FALLBACK = {
   input: ['text'] as const,
 }
 
-/**
- * How a reasoning effort is spelled for a human.
-
 /** How a reasoning effort is spelled for a human. */
 const EFFORT_LABELS: Record<string, string> = {
   off: 'Off',
@@ -110,11 +99,11 @@ const EFFORT_LABELS: Record<string, string> = {
   high: 'High',
   xhigh: 'Extra high',
   max: 'Max',
-  ultra: 'Ultra',
+  persistent: 'Persistent (beta, requires clock)',
 }
 
 /** The escalation order efforts are offered in when nothing else orders them. */
-const EFFORT_ORDER = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const
+const EFFORT_ORDER = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'persistent'] as const
 
 /**
  * Label one reasoning effort, falling back to its own wire spelling.
@@ -122,7 +111,7 @@ const EFFORT_ORDER = ['off', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh'
  * @returns the text a selector shows.
  */
 export function effortLabel(effort: string): string {
-  return EFFORT_LABELS[effort] ?? effort
+  return Object.hasOwn(EFFORT_LABELS, effort) ? EFFORT_LABELS[effort]! : effort
 }
 
 /** Order efforts by the canonical escalation, keeping any unknown ones at the end. */
@@ -135,40 +124,29 @@ function ordered(efforts: readonly { id: string, name: string, description?: str
 }
 
 /**
- * The reasoning efforts a model accepts.
- *
- * The bundled catalog's per-model map is treated as the authority, and the
- * account's listing is intersected with it. That ordering is not a preference: on
- * a live account the listing advertised `ultra` for `gpt-6-astra`, and the API
- * answered a request carrying it with `400 invalid_value` — while its error text
- * enumerated exactly the set the catalog already had. A listing entry is
- * advisory; a level the model rejects fails the whole request.
- *
- * When the listing names levels the catalog does not describe at all, the
- * intersection would hide a level that may well be real. That is the safer
- * mistake: a missing choice costs a selection, an invalid one costs the turn.
- *
- * @param listed - what the account's listing reported.
- * @param entry - the bundled catalog's entry, when it has one.
- * @returns the efforts to offer, in escalation order.
+ * New model IDs and new effort names can arrive before a plugin release.
+ * The subscription listing also describes Codex-only delegation ("ultra"),
+ * which the Responses endpoint rejects. Persistent is an explicit mode in
+ * the DSH picker, never a wire effort or an implicit default.
  */
 function effortsOf(listed: ListedModel, entry: CatalogEntry | undefined) {
   const fromCatalog = acceptedByCatalog(entry)
-  const fromListing = (listed.reasoningLevels ?? [])
-    .filter(level => level.effort.length > 0)
-    .map(level => ({
-      id: level.effort,
-      name: effortLabel(level.effort),
-      ...level.description === undefined ? {} : { description: level.description },
-    }))
-
-  if (fromCatalog === undefined) return ordered(fromListing)
-  if (fromListing.length === 0) return ordered(fromCatalog)
-  const accepted = new Set(fromCatalog.map(effort => effort.id))
-  const checked = fromListing.filter(effort => accepted.has(effort.id))
-  // An empty intersection means the two sources disagree completely; the
-  // catalog's set is the one that does not produce a rejected request.
-  return ordered(checked.length > 0 ? checked : fromCatalog)
+  const offered = new Map<string, { id: string, name: string, description?: string }>()
+  for (const level of listed.reasoningLevels ?? []) {
+    const id = level.effort.trim()
+    if (!id || id === 'ultra' || offered.has(id)) continue
+    // Retain known exclusions for older models, without treating a missing
+    // mapping for a new mode as an explicit exclusion.
+    if (entry?.reasoning === false || entry?.thinkingLevelMap?.[id] === null) continue
+    if (id === 'none' && entry?.thinkingLevelMap?.['off'] === null) continue
+    offered.set(id, {
+      id, name: effortLabel(id),
+      ...id === 'persistent'
+        ? { description: 'Up to 24 hours. Requires hosted clock support, unavailable on some ChatGPT plans.' }
+        : level.description === undefined ? {} : { description: level.description },
+    })
+  }
+  return ordered(offered.size > 0 ? [...offered.values()] : fromCatalog ?? [])
 }
 
 /**
@@ -196,13 +174,14 @@ function defaultEffortOf(
   listed: ListedModel,
   efforts: readonly { id: string, name: string }[],
 ): string | undefined {
+  const fixed = efforts.filter(effort => effort.id !== 'persistent')
   if (listed.defaultReasoningLevel !== undefined
-    && efforts.some(effort => effort.id === listed.defaultReasoningLevel)) {
+    && fixed.some(effort => effort.id === listed.defaultReasoningLevel)) {
     return listed.defaultReasoningLevel
   }
-  const medium = efforts.find(effort => effort.id === 'medium')
+  const medium = fixed.find(effort => effort.id === 'medium')
   if (medium !== undefined) return medium.id
-  return efforts[Math.floor(efforts.length / 2)]?.id
+  return fixed[Math.floor(fixed.length / 2)]?.id
 }
 
 /** The modalities a model accepts, preferring what the endpoint declared. */
@@ -225,15 +204,15 @@ function inputOf(listed: ListedModel, entry: CatalogEntry | undefined): ('text' 
  * @returns everything the harness needs to offer and call the model.
  */
 export function describeModel(listed: ListedModel): DescribedModel {
-  const entry = CATALOG[listed.slug]
+  const entry = Object.hasOwn(CATALOG, listed.slug) ? CATALOG[listed.slug] : undefined
   // Whether the listing itself described this model, rather than only naming it.
-  const describedByEndpoint = listed.contextWindow !== undefined
+  const describedByEndpoint = listed.contextWindow !== undefined || listed.maxTokens !== undefined
     || (listed.reasoningLevels !== undefined && listed.reasoningLevels.length > 0)
     || listed.inputModalities !== undefined
   const efforts = effortsOf(listed, entry)
   const defaultEffort = defaultEffortOf(listed, efforts)
   const contextWindow = listed.contextWindow ?? entry?.contextWindow ?? FALLBACK.contextWindow
-  const maxTokens = entry?.maxTokens
+  const maxTokens = listed.maxTokens ?? entry?.maxTokens
   return {
     id: listed.slug,
     name: listed.displayName ?? entry?.name ?? listed.slug,

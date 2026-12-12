@@ -3,7 +3,7 @@
  * results behind later messages breaks conversation semantics and cache reuse.
  */
 import { DIRECT_TOKEN_SCOPE } from '../auth/protocol.ts'
-import type { OutputItem } from './replay.ts'
+import { isTiming, type ReplayItem } from './replay.ts'
 
 export const STORE = false
 export const STREAM = true
@@ -27,7 +27,7 @@ export interface NeutralMessage {
   toolCallId?: string
   isError?: boolean
   /** Validated native items from this assistant message's durable state. */
-  replay?: readonly OutputItem[]
+  replay?: readonly ReplayItem[]
 }
 
 export interface NeutralTool {
@@ -50,6 +50,10 @@ export interface NeutralRequest {
 }
 
 export type InputItem = Record<string, unknown> & { type: string }
+type ResponseTool =
+  | { type: 'function', name: string, description: string, parameters: Record<string, unknown>, strict: false }
+  | { type: 'clock' }
+
 export interface ResponsesBody {
   model: string
   input: InputItem[]
@@ -57,8 +61,9 @@ export interface ResponsesBody {
   store: typeof STORE
   prompt_cache_key?: string
   include?: ['reasoning.encrypted_content']
-  tools?: readonly { type: 'function', name: string, description: string, parameters: Record<string, unknown>, strict?: boolean }[]
+  tools?: readonly ResponseTool[]
   reasoning?: { effort: string, summary: 'concise' }
+    | { experimental: { persistent: { deadline: '24h' } }, summary: 'concise' }
   service_tier?: 'ultrafast'
 }
 
@@ -90,6 +95,11 @@ function toolOutput(message: NeutralMessage): string | Record<string, unknown>[]
 
 /** Preserve message and assistant-block order; instruction roles stay in place. */
 export function toResponsesBody(request: NeutralRequest): ResponsesBody {
+  const persistent = request.reasoningEffort === 'persistent'
+  const tools: ResponseTool[] = (request.tools ?? []).map(tool => ({
+    type: 'function', name: tool.name, description: tool.description, parameters: tool.parameters, strict: false,
+  }))
+  if (persistent) tools.push({ type: 'clock' })
   const input: InputItem[] = []
   const leadingRole = request.messages[0]?.role
   if (request.system && leadingRole !== 'system' && leadingRole !== 'developer') {
@@ -103,7 +113,8 @@ export function toResponsesBody(request: NeutralRequest): ResponsesBody {
     if (message.role === 'assistant' && message.replay !== undefined) {
       // Stream fragments may omit summary; the Responses input shape requires
       // the array even when reasoning is carried solely by encrypted_content.
-      input.push(...structuredClone(message.replay).map(item => item.type === 'reasoning' && item['summary'] === undefined
+      const replay = persistent ? message.replay : message.replay.filter(item => !isTiming(item))
+      input.push(...structuredClone(replay).map(item => item.type === 'reasoning' && item['summary'] === undefined
         ? { ...item, summary: [] } : item))
       continue
     }
@@ -135,11 +146,12 @@ export function toResponsesBody(request: NeutralRequest): ResponsesBody {
   return {
     model: request.model, input, stream: STREAM, store: STORE,
     ...request.cacheKey === undefined ? {} : { prompt_cache_key: request.cacheKey },
-    ...request.tools?.length ? {
-      tools: request.tools.map(tool => ({ type: 'function' as const, name: tool.name, description: tool.description, parameters: tool.parameters, strict: false })),
-    } : {},
+    ...tools.length === 0 ? {} : { tools },
     ...request.reasoningEffort === undefined ? {} : {
-      reasoning: { effort: request.reasoningEffort, summary: 'concise' }, include: ['reasoning.encrypted_content'],
+      reasoning: persistent
+        ? { experimental: { persistent: { deadline: '24h' } }, summary: 'concise' }
+        : { effort: request.reasoningEffort, summary: 'concise' },
+      include: ['reasoning.encrypted_content'],
     },
     ...request.serviceTier === undefined ? {} : { service_tier: request.serviceTier },
   }

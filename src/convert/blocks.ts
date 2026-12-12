@@ -1,6 +1,9 @@
 /** Responses item indexes remain distinct across interleaved text, reasoning and tools. */
 import type { ResponsesEvent, ResponsesUsage, WireIdentity } from '../api/events.ts'
-import { createReplay, outputBlock, outputMatchesBlock, type OutputItem, type ReplayBlock, type ReplayContext, type ReplayEnvelope } from './replay.ts'
+import {
+  createReplay, isTiming, outputBlock, outputMatchesBlock,
+  type OutputItem, type ReplayBlock, type ReplayContext, type ReplayEnvelope, type ReplayItem, type TimingItem,
+} from './replay.ts'
 
 export type ToolCallBlock = Extract<ReplayBlock, { type: 'tool-call' }>
 export type TextBlock = { type: 'text', text: string }
@@ -34,6 +37,7 @@ interface BlockState {
 export class BlockTranslator {
   private readonly states: BlockState[] = []
   private readonly emitted: BlockState[] = []
+  private readonly timing = new Map<number, TimingItem>()
   private readonly byIndex = new Map<number, BlockState>()
   private readonly byId = new Map<string, BlockState>()
   private readonly byCall = new Map<string, BlockState>()
@@ -103,7 +107,10 @@ export class BlockTranslator {
       ordered = []
       // Unnumbered identified items await an index or the terminal snapshot.
       if (this.states.some(state => state.wireIndex === undefined)) return []
-      for (let index = 0; this.byIndex.has(index); index++) ordered.push(this.byIndex.get(index)!)
+      for (let index = 0; this.byIndex.has(index) || this.timing.has(index); index++) {
+        const state = this.byIndex.get(index)
+        if (state !== undefined) ordered.push(state)
+      }
     }
     const chunks: AdapterChunk[] = []
     for (const state of ordered) {
@@ -140,7 +147,16 @@ export class BlockTranslator {
     else this.replayable = false
   }
 
-  private item(identity: WireIdentity, item: OutputItem, done: boolean): void {
+  private item(identity: WireIdentity, item: ReplayItem, done: boolean): void {
+    if (isTiming(item)) {
+      if (!done) return
+      const index = identity.index
+      if (index === undefined || this.byIndex.has(index)) { this.replayable = false; return }
+      const prior = this.timing.get(index)
+      if (prior && (prior.type !== item.type || prior['id'] !== item['id'])) this.replayable = false
+      this.timing.set(index, item)
+      return
+    }
     const block = outputBlock(item)
     let state = this.find(identity, block.type === 'tool-call' ? block.id : undefined)
     if (state === undefined && done) {
@@ -171,25 +187,27 @@ export class BlockTranslator {
   }
 
   /** Positions may introduce missing items only after the snapshot agrees with every known identity. */
-  private completeSnapshot(output: OutputItem[]): boolean {
+  private completeSnapshot(output: ReplayItem[]): boolean {
     const ids = output.map(item => typeof item['id'] === 'string' ? item['id'] : undefined).filter(id => id !== undefined)
     if (new Set(ids).size !== ids.length) return false
     // Without streamed positions, an array may itself be reordered. Its IDs
     // can backfill metadata but cannot replace the observed item order.
     if (this.states.some(state => state.wireIndex === undefined)) return false
+    const visible = output.filter(item => !isTiming(item))
     return this.states.every(state => {
       const callId = state.block.type === 'tool-call' ? state.block.id : undefined
       const index = state.itemId !== undefined ? output.findIndex(item => item['id'] === state.itemId)
         : callId !== undefined ? output.findIndex(item => item.type === 'function_call' && item['call_id'] === callId)
           : state.wireIndex
-      return index !== undefined && index >= 0 && output[index] !== undefined
-        && (state.wireIndex === undefined || state.wireIndex === index)
-        && (state.localIndex === undefined || state.localIndex === index)
-        && this.fits(state, output[index])
+      const item = index === undefined ? undefined : output[index]
+      return index !== undefined && item !== undefined && !isTiming(item)
+        && state.wireIndex === index
+        && (state.localIndex === undefined || visible[state.localIndex] === item)
+        && this.fits(state, item)
     })
   }
 
-  private snapshot(output: OutputItem[] | undefined): void {
+  private snapshot(output: ReplayItem[] | undefined): void {
     if (!output?.length) return // SIWC's empty terminal output does not erase item.done data.
     if (this.completeSnapshot(output)) {
       // Position/content agreement can recover display text after a missing
@@ -200,6 +218,11 @@ export class BlockTranslator {
     }
     // Partial/reordered snapshots contribute metadata only by native identity.
     for (const item of output) {
+      if (isTiming(item)) {
+        // A partial snapshot cannot supply an unambiguous new wire position.
+        if (![...this.timing.values()].some(t => t.type === item.type && t['id'] === item['id'])) this.replayable = false
+        continue
+      }
       const state = typeof item['id'] === 'string' ? this.byId.get(item['id'])
         : item.type === 'function_call' ? this.byCall.get(String(item['call_id'])) : undefined
       if (state === undefined || state.block.type !== outputBlock(item).type) { this.replayable = false; continue }
@@ -210,6 +233,21 @@ export class BlockTranslator {
       } else if (!this.fits(state, item)) this.replayable = false
       else if (state.native === undefined) this.finishItem(state, item)
     }
+  }
+
+  /** Reinsert hosted timing items only when each wire position is known. */
+  private replay(): ReplayEnvelope | undefined {
+    if (!this.context || !this.replayable) return undefined
+    const output: ReplayItem[] = []
+    for (const state of this.emitted) {
+      if (!state.native) return undefined
+      while (this.timing.has(output.length)) output.push(this.timing.get(output.length)!)
+      if (this.timing.size && state.wireIndex !== output.length) return undefined
+      output.push(state.native)
+    }
+    while (this.timing.has(output.length)) output.push(this.timing.get(output.length)!)
+    if (output.length !== this.emitted.length + this.timing.size) return undefined
+    return createReplay(this.context, output, this.emitted.map(state => state.block))
   }
 
   push(event: ResponsesEvent): AdapterChunk[] {
@@ -244,9 +282,7 @@ export class BlockTranslator {
       case 'completed': {
         this.snapshot(event.output)
         const chunks = this.endAll()
-        const output = this.emitted.map(state => state.native)
-        const replayState = this.context === undefined || !this.replayable || output.some(item => item === undefined)
-          ? undefined : createReplay(this.context, output as OutputItem[], this.emitted.map(state => state.block))
+        const replayState = this.replay()
         if (event.usage !== undefined) chunks.push({ type: 'usage', usage: event.usage })
         chunks.push({
           type: 'finish',

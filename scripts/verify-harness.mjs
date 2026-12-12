@@ -47,6 +47,27 @@ try {
     const body = toResponsesBody(toNeutralRequest(requestOf(options), context.scope));
     assert.deepEqual(body.input, output);
     assert.equal(assembled.blocks()[0].text, '');
+    // The hosted clock occupies wire indexes without creating DSH tool calls.
+    const timed = [
+      { type: 'reasoning_deadline', id: 'd1', deadline: '2026-12-13T00:00:00Z', reason: 'activated' },
+      output[0],
+      { type: 'clock_call', id: 'c1', call_id: 'clock1' },
+      { type: 'clock_call_output', id: 'o1', call_id: 'clock1', output: '2026-12-12T00:00:00Z' },
+      ...output.slice(1),
+    ];
+    const astra = { ...context, model: 'gpt-6.3-astra' };
+    const clockHost = new BlockAssembler();
+    const terminal = decodeEvent(JSON.stringify({ type: 'response.completed', response: { output: timed } }));
+    for (const chunk of new BlockTranslator(astra).push(terminal)) clockHost.push(chunk);
+    assert.deepEqual(clockHost.blocks(), assembled.blocks());
+    const restored = JSON.parse(JSON.stringify(clockHost.message({
+      provider: astra.provider, model: astra.model, replayState: clockHost.replayState,
+    })));
+    const next = requestOf({ ...options, model: astra.model, messages: [restored], reasoningEffort: 'persistent' });
+    const continuation = toResponsesBody(toNeutralRequest(next, astra.scope));
+    assert.deepEqual(continuation.input, timed);
+    assert.deepEqual(continuation.tools, [{ type: 'clock' }]);
+    assert.equal(continuation.reasoning.effort, undefined);
     // DSH prunes unsafe tool calls on max-tokens. Native metadata must not
     // resurrect that call, even though the remaining block fingerprints match.
     const truncated = new BlockAssembler();
@@ -72,7 +93,7 @@ try {
       const hasModelInput = fixture.replay || fixture.blocks.some(block => block.type !== 'reasoning');
       assert.equal(serialized.input.length > 0, hasModelInput, fixture.name);
     }
-    console.log('PASS: real DSH assembly, JSON restore, pruning, and ' + streamCases.length + ' malformed/partial stream fixtures');
+    console.log('PASS: real DSH assembly, persistent clock replay, JSON restore, pruning, and ' + streamCases.length + ' malformed/partial stream fixtures');
   `
   const result = await build({
     stdin: { contents: source, resolveDir: plugin, loader: 'ts' },

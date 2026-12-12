@@ -788,5 +788,24 @@
       "text",
       "image"
     ]
+  },
+  "gpt-6.3-astra": {
+    "name": "GPT-6.3 Astra",
+    "contextWindow": 1050000,
+    "maxTokens": 128000,
+    "reasoning": true,
+    "thinkingLevelMap": {
+      "off": null,
+      "minimal": null,
+      "low": "low",
+      "medium": "medium",
+      "high": "high",
+      "xhigh": "xhigh",
+      "max": "max"
+    },
+    "input": [
+      "text",
+      "image"
+    ]
   }
 }
