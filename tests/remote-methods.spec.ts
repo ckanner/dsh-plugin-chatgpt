@@ -144,6 +144,7 @@ describe('the client Remote table', () => {
 
     assert.deepEqual(endpoints, [
       'chatgpt/status',
+      'chatgpt/refreshModels',
       'chatgpt/begin',
       'chatgpt/submit',
       'chatgpt/cancel',

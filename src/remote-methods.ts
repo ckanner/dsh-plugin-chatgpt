@@ -49,6 +49,7 @@ export interface RemoteMethod {
  */
 export const REMOTE_METHODS: readonly RemoteMethod[] = [
   { method: 'status', parameters: [] },
+  { method: 'refreshModels', parameters: [] },
   { method: 'begin', parameters: [] },
   { method: 'submit', parameters: [{ wire: 'value' }] },
   { method: 'cancel', parameters: [] },

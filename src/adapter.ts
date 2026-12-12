@@ -127,6 +127,8 @@ export interface ChatGptAdapterOptions {
    * without a window reload.
    */
   onListingRecovered?: () => void
+  /** A successful re-read changed the models or their capabilities. */
+  onListingChanged?: () => void
   /** Optional host attachment service; required only when a request has images. */
   resolveAttachments?: () => unknown
 }
@@ -349,7 +351,9 @@ export class ChatGptAdapter {
   private readonly modelContextWindowLimits: ChatGptAdapterOptions['modelContextWindowLimits']
   private readonly now: () => number
   private readonly onListingRecovered: (() => void) | undefined
+  private readonly onListingChanged: (() => void) | undefined
   private readonly resolveAttachments: (() => unknown) | undefined
+  private listingGeneration = 0
   private listing: { at: number, models: DescribedModel[] } | undefined
   /** Whether the most recent listing attempt failed, so the next success can announce it. */
   private listingFailed = false
@@ -367,6 +371,7 @@ export class ChatGptAdapter {
     this.modelContextWindowLimits = options.modelContextWindowLimits
     this.now = options.now ?? (() => Date.now())
     this.onListingRecovered = options.onListingRecovered
+    this.onListingChanged = options.onListingChanged
     this.resolveAttachments = options.resolveAttachments
   }
 
@@ -394,6 +399,7 @@ export class ChatGptAdapter {
    * @returns the describable models.
    */
   async listModels(): Promise<readonly DescribedModel[]> {
+    const generation = this.listingGeneration
     const cached = this.listing
     if (cached !== undefined && this.now() - cached.at < LISTING_TTL_MS) return cached.models
     // No account is an empty roster, not a failure: the route exists and is
@@ -411,25 +417,27 @@ export class ChatGptAdapter {
         }),
       )
     } catch (error) {
-      this.listingFailed = true
+      if (generation === this.listingGeneration) this.listingFailed = true
       // Listing shares the credential rules with a turn: a refused refresh is a
       // dead grant, not a listing the human can retry. Mapping it through
       // `credentialFailure` keeps the code (`chatgpt_not_signed_in`) that lets the
       // card stop claiming a dead grant is still signed in.
       throw codedCredentialFailure(this.auth, error)
     }
+    // A refresh or account change supersedes older in-flight requests.
+    if (generation !== this.listingGeneration) return this.listModels()
     const models = this.rosterOf(listed)
     this.listing = { at: this.now(), models }
-    if (this.listingFailed) {
-      this.listingFailed = false
-      // The model selector can cache a provider failure, and its Retry may read
-      // that cache instead of asking again. A recovered listing therefore has to
-      // announce itself; a listener failure cannot make a good roster unusable.
-      try {
-        this.onListingRecovered?.()
-      } catch {
-        // The models are already resolved and cached.
+    // Publish only after caching so a selector re-read cannot loop.
+    const recovered = this.listingFailed
+    this.listingFailed = false
+    try {
+      if (recovered) this.onListingRecovered?.()
+      else if (cached && this.onListingChanged && JSON.stringify(cached.models) !== JSON.stringify(models)) {
+        this.onListingChanged()
       }
+    } catch {
+      // A listener failure cannot make a successful listing unusable.
     }
     return models
   }
@@ -453,7 +461,7 @@ export class ChatGptAdapter {
    */
   private rosterOf(listed: readonly ListedModel[]): DescribedModel[] {
     const advertised = describableModels(listed).map(model => this.withMeasurement(model))
-    const present = new Set(advertised.map(model => model.id))
+    const present = new Set(listed.map(model => model.slug))
     const extras = this.includeUnlisted
       ? SERVED_MODELS
           .filter(entry => !entry.advertised && !present.has(entry.id))
@@ -472,7 +480,7 @@ export class ChatGptAdapter {
     const available = [...advertised, ...extras]
     const presentIds = new Set(available.map(model => model.id))
     const variants = ULTRAFAST_VARIANTS
-      .filter(entry => presentIds.has(entry.base) && !presentIds.has(entry.id))
+      .filter(entry => presentIds.has(entry.base) && !present.has(entry.id))
       .map(entry => {
         const base = available.find(model => model.id === entry.base)
         /* c8 ignore next -- the filter above guarantees the base is present */
@@ -493,9 +501,11 @@ export class ChatGptAdapter {
   private withMeasurement(model: DescribedModel): DescribedModel {
     const record = servedRecord(model.id)
     if (record === undefined) return model
-    const efforts = record.reasoningEfforts.map(effort => ({ id: effort, name: effortLabel(effort) }))
-    // `medium` is the published default wherever the model accepts it, matching
-    // what the endpoint reports for the models it describes.
+    const listed = model.reasoningEfforts ?? []
+    const efforts = record.reasoningEfforts.map(id => listed.find(level => level.id === id) ?? { id, name: effortLabel(id) })
+    // Keep the measured fixed set, plus any separately advertised modes.
+    const persistent = listed.find(level => level.id === 'persistent')
+    if (persistent !== undefined) efforts.push(persistent)
     const preferred = record.reasoningEfforts.includes('medium') ? 'medium' : undefined
     return {
       ...model,
@@ -508,6 +518,7 @@ export class ChatGptAdapter {
 
   /** Drop the cached listing, so the next question re-asks the account. */
   forgetListing(): void {
+    this.listingGeneration++
     this.listing = undefined
   }
 

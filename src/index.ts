@@ -209,15 +209,15 @@ export function apply(ctx: Context, config: Config): void {
     // the UI label must not change what a granted client id was registered as.
     agentNameHint: AGENT_NAME_HINT,
   })
+  const notifyModels = () => { ctx.emit('llm/adapters-updated') }
   const inner = new ChatGptAdapter({
     fetch: transport.fetch,
     auth,
     displayName,
     contextWindowLimit: () => config.contextWindowLimit.get(),
     modelContextWindowLimits: () => config.modelContextWindowLimits.get(),
-    // A listing that recovers must clear a cached provider failure in the
-    // browser's model selector; see the callback's documentation.
-    onListingRecovered: () => { ctx.emit('llm/adapters-updated') },
+    onListingRecovered: notifyModels,
+    onListingChanged: notifyModels,
     resolveAttachments: () => ctx.get('attachments'),
     ...baseUrl.length === 0 ? {} : { baseUrl },
   })
@@ -243,7 +243,7 @@ export function apply(ctx: Context, config: Config): void {
   const session = new ChatGptSession(auth, inner, {
     // What the browser model selector listens for. The account's roster arrives
     // after a sign-in that the selector slept through, so it has to be told.
-    onRosterChanged: () => { ctx.emit('llm/adapters-updated') },
+    onRosterChanged: notifyModels,
   })
   new ChatGptController(ctx, session)
 }

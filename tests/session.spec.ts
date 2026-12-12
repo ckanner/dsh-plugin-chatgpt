@@ -124,7 +124,7 @@ describe('ChatGptSession', () => {
     // announcement. Without it the models are served and never shown.
     const nonce = { value: '' }
     const token = await grantedTokenServer(nonce)
-    const { session, announced } = await sessionWith(token)
+    const { session, announced, forgotten } = await sessionWith(token)
     t.after(() => session.cancel())
 
     const opened = await session.begin()
@@ -138,6 +138,10 @@ describe('ChatGptSession', () => {
 
     assert.equal((await session.status()).signedIn, true)
     assert.equal(announced(), 1)
+    const refreshed = await session.refreshModels()
+    assert.equal(refreshed.roster?.count, 1)
+    assert.equal(forgotten(), 2)
+    assert.equal(announced(), 2)
   })
 
   it('announces the emptied roster when an account signs out', async () => {

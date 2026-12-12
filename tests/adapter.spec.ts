@@ -427,11 +427,11 @@ describe('ChatGptAdapter', () => {
         models: [{
           slug: 'gpt-6-astra',
           visibility: 'list',
-          reasoningLevels: [
+          supported_reasoning_levels: [
             { effort: 'low' }, { effort: 'medium' }, { effort: 'high' },
             { effort: 'xhigh' }, { effort: 'max' }, { effort: 'ultra' },
           ],
-          defaultReasoningLevel: 'ultra',
+          default_reasoning_level: 'ultra',
         }],
       },
     })
@@ -818,6 +818,111 @@ describe('ChatGptAdapter', () => {
     assert.equal(resolved.id, 'gpt-6-sol')
     assert.ok(resolved.context.contextWindow > 0)
     assert.ok((resolved.reasoning?.efforts.length ?? 0) > 0)
+  })
+
+  it('resolves GPT-6.3 Astra with measured fixed efforts and opt-in Persistent from the live listing', async () => {
+    const id = 'gpt-6.3-astra'
+    const fixed = ['low', 'medium', 'high', 'xhigh', 'max']
+    const server = await endpoint({
+      listing: { models: [{
+        slug: id, display_name: 'GPT-6.3-Astra', context_window: 272000, max_context_window: 872000,
+        input_modalities: ['text', 'image', 'audio'], default_reasoning_level: 'medium',
+        supported_reasoning_levels: [...fixed, 'ultra', 'persistent', 'persistent'].map(effort => ({ effort })),
+      }] },
+      frames: [frame({ type: 'response.completed', response: { output: [] } })],
+    })
+    const adapter = adapterFor(await signedIn(), server.url)
+    const roster = await adapter.listModels()
+    assert.equal(roster[0]?.id, id)
+    assert.equal(roster.some(entry => entry.id === id + '-ultrafast'), false)
+    const model = await adapter.resolveModel('chatgpt', id)
+    assert.equal(model.context.contextWindow, 272000)
+    assert.equal(model.defaultMaxTokens, 128000)
+    assert.deepEqual(model.inputModalities, ['text', 'image'])
+    assert.equal(model.reasoning?.defaultEffort, 'medium')
+    assert.deepEqual(model.reasoning?.efforts.map(e => e.id), [...fixed, 'persistent'])
+    assert.match(model.reasoning?.efforts.at(-1)?.name ?? '', /clock/)
+    for (const effort of fixed) {
+      const request = { provider: 'chatgpt', model: id, messages: [], reasoningEffort: effort }
+      for await (const chunk of adapter.stream(request.provider, request)) void chunk
+      const body = server.bodies.at(-1) as Record<string, unknown>
+      assert.equal(body['model'], id)
+      assert.deepEqual(body['reasoning'], { effort, summary: 'concise' })
+      assert.equal(body['tools'], undefined)
+    }
+  })
+
+  it('keeps the five fixed choices for direct Astra calls when listing fails', async () => {
+    const server = await endpoint({ listingStatus: 503 })
+    const model = await adapterFor(await signedIn(), server.url).resolveModel('chatgpt', 'gpt-6.3-astra')
+    assert.equal(model.name, 'GPT-6.3 Astra')
+    assert.equal(model.context.contextWindow, 1050000)
+    assert.equal(model.defaultMaxTokens, 128000)
+    assert.deepEqual(model.reasoning?.efforts.map(e => e.id), ['low', 'medium', 'high', 'xhigh', 'max'])
+  })
+
+  it('refreshes new model IDs, capabilities and efforts without a release or an inference probe', async () => {
+    let models: object[] = []
+    const server = await endpoint({ onRequest: () => ({ status: 200, body: { data: models } }) })
+    let now = 0
+    let updates = 0
+    const adapter = new ChatGptAdapter({
+      auth: new ChatGptAuth({ stateDir: await signedIn(), agentNameHint: 'DeepSeek Harness' }),
+      baseUrl: server.url, now: () => now,
+      onListingChanged: () => { updates++ },
+    })
+    const id = 'gpt-next'
+    await adapter.listModels()
+    models = [{
+      id, display_name: 'Next', context_window: 400000, max_output_tokens: 32000,
+      input_modalities: ['image', 'text'], default_reasoning_level: 'high',
+      supported_reasoning_levels: ['high', 'high', 'low', 'ultra', 'persistent'].map(effort => ({ effort })),
+    }, { id: 'gpt-6-sol', visibility: 'hide' }, { id: 'gpt-6.3-astra', visibility: 'hide' }]
+    assert.equal((await adapter.listModels()).some(m => m.id === id), false)
+    now += 61000
+    const refreshed = await adapter.listModels()
+    assert.equal(refreshed[0]?.id, id)
+    assert.ok(!refreshed.some(m => m.id === 'gpt-6-sol' || m.id === 'gpt-6.3-astra'))
+    const resolved = await adapter.resolveModel('chatgpt', id)
+    assert.equal(resolved.name, 'Next')
+    assert.equal(resolved.context.contextWindow, 400000)
+    assert.equal(resolved.defaultMaxTokens, 32000)
+    assert.deepEqual(resolved.inputModalities, ['image', 'text'])
+    assert.deepEqual(resolved.reasoning?.efforts.map(e => e.id), ['low', 'high', 'persistent'])
+    assert.equal(resolved.reasoning?.defaultEffort, 'high')
+    assert.equal(updates, 1)
+    now += 61000
+    await adapter.listModels()
+    assert.equal(updates, 1)
+    models = []
+    adapter.forgetListing()
+    assert.equal((await adapter.listModels()).some(m => m.id === id), false)
+    assert.deepEqual(server.paths, ['/models', '/models', '/models', '/models'])
+  })
+
+  it('keeps a delayed listing from overwriting a manual refresh', async () => {
+    let start!: () => void
+    let release!: (response: Response) => void
+    const started = new Promise<void>(resolve => { start = resolve })
+    const stale = new Promise<Response>(resolve => { release = resolve })
+    let calls = 0
+    const adapter = new ChatGptAdapter({
+      auth: new ChatGptAuth({ stateDir: await signedIn(), agentNameHint: 'DeepSeek Harness' }),
+      includeUnlisted: false,
+      fetch: async () => {
+        if (++calls > 1) return Response.json({ models: [{ slug: 'fresh' }] })
+        start()
+        return stale
+      },
+    })
+    const first = adapter.listModels()
+    await started
+    adapter.forgetListing()
+    assert.equal((await adapter.listModels())[0]?.id, 'fresh')
+    release(Response.json({ models: [{ slug: 'stale' }] }))
+    assert.equal((await first)[0]?.id, 'fresh')
+    assert.equal((await adapter.listModels())[0]?.id, 'fresh')
+    assert.equal(calls, 2)
   })
 
   it('lists GPT-6.2 Astra and Sol when the account catalog advertises them', async () => {

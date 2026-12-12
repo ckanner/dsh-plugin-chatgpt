@@ -160,10 +160,10 @@ describe('describableModels', () => {
     const model = describeModel({
       slug: 'future-model',
       contextWindow: 1000,
-      reasoningLevels: [{ effort: 'ultra', description: 'Deepest' }],
+      reasoningLevels: [{ effort: 'future', description: 'Deepest' }],
     })
 
-    assert.deepEqual(model.reasoningEfforts, [{ id: 'ultra', name: 'Ultra', description: 'Deepest' }])
+    assert.deepEqual(model.reasoningEfforts, [{ id: 'future', name: 'future', description: 'Deepest' }])
     assert.equal(model.metadataSource, 'endpoint')
   })
 })

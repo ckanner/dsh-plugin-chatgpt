@@ -43,6 +43,11 @@ export class ChatGptController extends TypertRemoteService {
     return await this.session.status()
   }
 
+  @Remote
+  async refreshModels(): Promise<ChatGptStatusView> {
+    return await this.session.refreshModels()
+  }
+
   /**
    * Open a sign-in attempt and answer with the URL to visit.
    * @returns the state, now carrying a pending attempt.

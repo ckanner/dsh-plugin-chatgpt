@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.25
+
+- Add GPT-6.3 Astra metadata and the five fixed reasoning efforts verified
+  on the ChatGPT plan route (`low`, `medium`, `high`, `xhigh`, `max`).
+- Offer Persistent as an explicit beta when advertised. Preserve deadlines
+  and hosted clock events across tool turns. The subscription endpoint
+  rejected the required `clock` on December 12, 2026. The plugin reports
+  that limitation and leaves the retry decision to the user.
+- Refresh models from the ChatGPT card and notify DSH when the account
+  catalog changes. New public entries using the same protocol can appear
+  without a plugin update. Ignore hidden models and unsupported `ultra`.
+
+## 0.1.24
+
+- Record the verified fixed efforts for GPT-6.2 Astra and Sol.
+
 ## 0.1.23
 
 Use the requested UltraFast display labels: **GPT-6.2-Astra · UltraFast** and
