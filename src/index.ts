@@ -245,5 +245,6 @@ export function apply(ctx: Context, config: Config): void {
     // after a sign-in that the selector slept through, so it has to be told.
     onRosterChanged: notifyModels,
   })
+  ctx.effect(() => () => { session.dispose() })
   new ChatGptController(ctx, session)
 }

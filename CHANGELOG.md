@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.26-rc.1
+
+- Release the local callback listener when the plugin unloads, including pending opens. Ignore late completions from cancelled or superseded attempts.
+
 ## 0.1.25
 
 - Add GPT-6.3 Astra metadata and the five fixed reasoning efforts verified

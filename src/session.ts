@@ -104,6 +104,8 @@ export class ChatGptSession {
   private pending: SignInAttempt | undefined
   private lastError: string | undefined
   private completing: Promise<void> | undefined
+  private disposed = false
+  private generation = 0
 
   /**
    * @param auth - the credential owner this session drives.
@@ -172,13 +174,22 @@ export class ChatGptSession {
    * @returns the state, now carrying a pending attempt.
    */
   async begin(): Promise<ChatGptStatusView> {
+    if (this.disposed) throw new Error('ChatGPT plugin unloaded')
     this.cancelPending()
+    const generation = this.generation
     this.lastError = undefined
     try {
       const attempt = await this.auth.begin()
+      if (generation !== this.generation) {
+        // Cancel also rejects result. Observe that rejection before closing.
+        void attempt.result.catch(() => undefined)
+        attempt.cancel()
+        throw new Error('sign-in attempt cancelled')
+      }
       this.pending = attempt
       this.completing = attempt.result.then(
         (credential) => {
+          if (this.pending !== attempt) return
           this.auth.adopt(credential)
           // The roster is per account, so a listing produced by the previous
           // account must not outlive the sign-in that replaces it.
@@ -189,11 +200,13 @@ export class ChatGptSession {
           this.onRosterChanged()
         },
         (error: unknown) => {
+          if (this.pending !== attempt) return
           this.lastError = error instanceof Error ? error.message : String(error)
           this.pending = undefined
         },
       )
     } catch (error) {
+      if (generation !== this.generation) throw error
       this.lastError = error instanceof Error ? error.message : String(error)
     }
     return await this.status()
@@ -254,14 +267,26 @@ export class ChatGptSession {
   private async settle(): Promise<void> {
     const completing = this.completing
     if (completing === undefined) return
-    await Promise.race([
-      completing,
-      new Promise<void>(resolve => { setTimeout(resolve, SUBMIT_TIMEOUT_MS) }),
-    ])
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        completing,
+        new Promise<void>(resolve => { timer = setTimeout(resolve, SUBMIT_TIMEOUT_MS) }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  /** Release the local callback listener without revoking or polling the account. */
+  dispose(): void {
+    this.disposed = true
+    this.cancelPending()
   }
 
   /** Abandon the open attempt, if any. */
   private cancelPending(): void {
+    this.generation += 1
     const attempt = this.pending
     this.pending = undefined
     this.completing = undefined

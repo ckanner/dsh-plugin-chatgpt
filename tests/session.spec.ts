@@ -90,6 +90,29 @@ describe('ChatGptSession', () => {
     await session.cancel()
   })
 
+  for (const opening of [false, true]) {
+    it(`releases ${opening ? 'opening' : 'open'} listeners on disposal without a roster refresh`, async () => {
+      let closes = 0, listings = 0
+      const auth = {
+        begin: async () => ({
+          result: new Promise<never>(() => {}),
+          cancel: () => { closes += 1 },
+        }),
+        status: () => ({}),
+      } as unknown as ChatGptAuth
+      const adapter = { listModels: async () => { listings += 1; return [] } } as unknown as ChatGptAdapter
+      const session = new ChatGptSession(auth, adapter)
+      const pending = session.begin()
+      if (!opening) await pending
+      session.dispose()
+      session.dispose()
+      if (opening) await assert.rejects(pending, /cancelled/)
+      assert.equal(closes, 1)
+      assert.equal(listings, opening ? 0 : 1)
+      await assert.rejects(session.begin(), /unloaded/)
+    })
+  }
+
   it('cancels the previous attempt when a second one starts', async () => {
     const token = await startTokenServer({ body: {} })
     tokenServers.push(token.close)

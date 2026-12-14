@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-chatgpt",
-  "version": "0.1.25",
+  "version": "0.1.26-rc.1",
   "description": "Sign in with ChatGPT inside DeepSeek Harness, and use your ChatGPT subscription to serve models.",
   "keywords": [
     "dsh-plugin",
@@ -80,10 +80,10 @@
     "verify:install": "node scripts/verify-consumer-install.mjs"
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.0.5 || ~4.1.0",
+    "@deepseek-ai/cordis": "~4.0.5 || ~4.1.0 || ~4.2.0",
     "@deepseek-ai/dsh-llm": ">=0.2.1-rc.5 <0.4.0-0 || ^0.2.2-0 || ^0.2.3-0 || ^0.3.0-0",
     "@deepseek-ai/dsh-typert-protocol": ">=0.2.1-rc.5 <0.4.0-0 || ^0.2.2-0 || ^0.2.3-0 || ^0.3.0-0",
-    "@deepseek-ai/schemastery": "~3.19.0"
+    "@deepseek-ai/schemastery": "~3.19.0 || ~3.20.0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/cordis": {
