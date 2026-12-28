@@ -17,6 +17,7 @@
  */
 
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import type { Context } from '@deepseek-ai/cordis'
 import type { ChatGptSession, ChatGptSignOutOutcome, ChatGptStatusView } from './session.ts'
 
 export type { ChatGptPendingView, ChatGptSignOutOutcome, ChatGptStatusView } from './session.ts'
@@ -29,7 +30,7 @@ export class ChatGptController extends TypertRemoteService {
    * @param ctx - the plugin context.
    * @param session - the state machine this service carries.
    */
-  constructor(ctx: unknown, session: ChatGptSession) {
+  constructor(ctx: Context, session: ChatGptSession) {
     super(ctx, 'chatgptController', { namespace: 'chatgpt' })
     this.session = session
   }

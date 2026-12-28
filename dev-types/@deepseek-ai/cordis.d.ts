@@ -63,26 +63,4 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-declare module '@deepseek-ai/cordis' {
-  import type { SlotRegistry } from '@deepseek-ai/dsh-client-ui-slots'
-
-  /**
-   * The browser context, narrowed to the services the card consumes. Declared
-   * separately from the host face above because the two halves share one package
-   * name in TypeScript's view while running against different services.
-   */
-  export interface ClientContextServices {
-    /** The slot registry the card registers its provider-card cell into. */
-    slots: SlotRegistry
-    /**
-     * The Remote namespace host, keyed by wire namespace.
-     *
-     * `$mount` is the Gateway's own entry point for installing a namespace from a
-     * package's descriptors. It is how a plugin outside the generated aggregate
-     * gets a namespace at all.
-     */
-    remote: Record<string, unknown> & {
-      $mount(contribution: unknown): Promise<() => Promise<void>>
-    }
-  }
-}
+declare module '@deepseek-ai/dsh-settings' {}
