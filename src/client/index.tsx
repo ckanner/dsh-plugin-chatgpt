@@ -83,7 +83,9 @@ interface ChatGptRemote {
 
 
 /** The Cordis service key the Gateway installs this plugin's namespace under. */
-const REMOTE_SERVICE_KEY = `remote.${REMOTE_NAMESPACE}`
+const REMOTE_SERVICE_KEY = `remote:${REMOTE_NAMESPACE}`
+/** Pre-0.4 associated key; still normalized by current Cordis, kept as a fallback. */
+const LEGACY_REMOTE_SERVICE_KEY = `remote.${REMOTE_NAMESPACE}`
 
 /**
  * The Remote namespace for this plugin, or `undefined` before it is installed.
@@ -102,7 +104,7 @@ const REMOTE_SERVICE_KEY = `remote.${REMOTE_NAMESPACE}`
  * @returns the namespace, once it is usable.
  */
 function remoteNow(ctx: ClientContext): ChatGptRemote | undefined {
-  const namespace = ctx.get(REMOTE_SERVICE_KEY) as ChatGptRemote | undefined
+  const namespace = (ctx.get(REMOTE_SERVICE_KEY) ?? ctx.get(LEGACY_REMOTE_SERVICE_KEY)) as ChatGptRemote | undefined
   // A service that is present but half-installed would answer with no methods, so
   // the shape is checked rather than the lookup's success.
   return typeof namespace?.status === 'function' ? namespace : undefined

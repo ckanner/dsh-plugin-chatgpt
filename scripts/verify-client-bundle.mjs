@@ -133,7 +133,7 @@ const ctx = {
     },
   },
   get(name) {
-    return name === 'remote.chatgpt' ? installed : undefined
+    return name === 'remote:chatgpt' || name === 'remote.chatgpt' ? installed : undefined
   },
   slots: {
     inject(name, register) { registered.push({ name, entries: [] }); register() },

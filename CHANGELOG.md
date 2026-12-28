@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.26-rc.2
+
+- Accept DeepSeek Harness 0.4 hosts, including Cordis 4.3 and Schemastery 3.21.
+- Look up the Client Remote namespace under `remote:chatgpt`, and keep `remote.chatgpt` as a fallback for earlier hosts.
+
 ## 0.1.26-rc.1
 
 - Release the local callback listener when the plugin unloads, including pending opens. Ignore late completions from cancelled or superseded attempts.
