@@ -102,6 +102,17 @@ declare module '@deepseek-ai/dsh-llm' {
     readonly isError?: boolean
   }
 
+  /** One-shot user input without a durable message identity or source. */
+  export interface RequestUserInput {
+    readonly role: 'user'
+    readonly content: readonly ContentBlock[]
+    readonly id?: never
+    readonly source?: never
+  }
+
+  /** A durable message or one-shot user input accepted by a request. */
+  export type RequestMessage = Message | RequestUserInput
+
   /** One tool schema as sent to a provider. */
   export interface ToolSchema {
     deferLoading?: true
@@ -115,7 +126,7 @@ declare module '@deepseek-ai/dsh-llm' {
     provider: string
     model: string
     reasoningEffort?: Branded<'ReasoningEffortId'>
-    messages: readonly Message[]
+    messages: readonly RequestMessage[]
     system?: string
     tools?: readonly ToolSchema[]
     temperature?: number
@@ -123,7 +134,8 @@ declare module '@deepseek-ai/dsh-llm' {
     stop?: string[]
     signal?: AbortSignal
     sessionId?: Branded<'SessionId'>
-    purpose?: 'compaction' | 'session-title'
+    /** Extensible in the host; forwarding adapters accept every declared purpose. */
+    purpose?: string
   }
 
   /** One chunk of a streaming model call. */
@@ -190,7 +202,19 @@ declare module '@deepseek-ai/dsh-llm' {
     status?: number
     providerRetryAfterMs?: number
     requestId?: string
+    traceId?: string
     offloadImages?: number
+  }
+
+  /** Serializable provider or transport failure facts retained beside the error. */
+  export interface LlmFailure {
+    readonly message: string
+    readonly code: string
+    readonly status?: number
+    readonly providerRetryAfterMs?: number
+    readonly requestId?: string
+    readonly traceId?: string
+    readonly offloadImages?: number
   }
 
   /**
@@ -198,10 +222,14 @@ declare module '@deepseek-ai/dsh-llm' {
    *
    * The harness reads `code` and any status off a thrown error to classify a
    * provider failure, so a plugin must throw this rather than its own class.
+   * Direct construction accepts built-in failure codes; a provider-specific
+   * code is carried through {@link LlmError.fromFailure}.
    */
   export class LlmError extends Error {
     constructor(message: string, code: string, options?: LlmErrorOptions)
+    /** Re-raise an observed failure with its own provider code. */
+    static fromFailure(failure: LlmFailure, options?: ErrorOptions): LlmError
     readonly code: string
-    readonly failure: { status?: number }
+    readonly failure: LlmFailure
   }
 }

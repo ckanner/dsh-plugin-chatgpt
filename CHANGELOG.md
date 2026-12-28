@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.26-rc.2
+
+- Support DSH 0.4.0-rc.1 with Cordis 4.3, Schemastery 3.21, and the 0.4 LLM and
+  Typert contracts. Forward every declared request purpose, accept one-shot user
+  input without a message source, and mount the client Remote namespace through
+  the 0.4 `remote:chatgpt` service key.
+
 ## 0.1.26-rc.1
 
 - Release the local callback listener when the plugin unloads, including pending opens. Ignore late completions from cancelled or superseded attempts.

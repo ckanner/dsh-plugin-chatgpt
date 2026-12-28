@@ -16,7 +16,11 @@ declare module '@deepseek-ai/dsh-api-remotes/client' {
   export type RemoteContext = Context
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-settings-models/client' {
+  // The real entry augments SlotMap with `settings.models.provider-card`.
+}
+
+declare module '@deepseek-ai/dsh-client-ui-renderer/client' {
   import type { ReactNode } from 'react'
 
   /** One entry's registration options, discriminated by the slot's kind. */

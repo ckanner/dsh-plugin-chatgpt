@@ -11,18 +11,6 @@
  */
 
 declare module '@deepseek-ai/schemastery' {
-  /**
-   * A live accessor a `volatile()` field resolves to.
-   *
-   * The harness keeps these values in the settings document rather than in the
-   * deployment patch, so they are read through `get()` at the moment they are
-   * used instead of being captured as a plain value.
-   */
-  export interface Volatile<T> {
-    /** The current value, absent when nothing supplies one. */
-    get(): T | undefined
-  }
-
   /** A validated field or object schema. */
   export interface Schema<T = unknown> {
     step(value: number): Schema<T>
@@ -37,7 +25,8 @@ declare module '@deepseek-ai/schemastery' {
      * form from exactly these fields, so a plugin with none has no settings
      * namespace — and a provider row that cannot be rendered.
      */
-    volatile(): Schema<Volatile<T>>
+    /** The real accessor type lives in `@deepseek-ai/cosmokit` and is structural. */
+    volatile(): Schema<{ get(): T | undefined }>
     /** JSON Schema projection, read by the settings surface. */
     toJSON(): unknown
   }

@@ -22,9 +22,10 @@ export function requestOf(options: GenerateOptions): HarnessRequest {
     })
 
     const tool = message.role === 'tool' ? message as { toolCallId?: string, isError?: boolean } : undefined
+    const source = 'source' in message ? message.source : undefined
     return {
       role: message.role,
-      source: message.source,
+      ...source === undefined ? {} : { source },
       content: blocks,
       ...tool?.toolCallId === undefined ? {} : { toolCallId: String(tool.toolCallId) },
       ...tool?.isError === true ? { isError: true } : {},
