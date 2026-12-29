@@ -14,9 +14,11 @@
  * @module dsh-plugin-chatgpt
  */
 
-import z, { type Volatile } from '@deepseek-ai/schemastery'
+import z from '@deepseek-ai/schemastery'
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-settings'
 import { LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm'
+import type { LlmFailure } from '@deepseek-ai/dsh-llm'
 import type {
   AdapterRegistrationHandle, DirectoryRegistrationHandle, GenerateOptions, StreamChunk,
 } from '@deepseek-ai/dsh-llm'
@@ -28,6 +30,12 @@ import type { AdapterChunk } from './convert/blocks.ts'
 import { requestOf } from './convert/harness.ts'
 import { createScopedFetch } from './http.ts'
 export { contentCapabilities } from './capabilities.ts'
+
+/** Live accessor a `volatile()` schema field resolves to. */
+interface VolatileValue<T> {
+  /** Current value supplied by the host settings document. */
+  get(): T | undefined
+}
 
 /**
  * Route and endpoint policy for one installation.
@@ -57,13 +65,13 @@ export const Config = z.object({
 
 /** The configuration one installation supplies, as the harness resolves it. */
 export type Config = {
-  provider: Volatile<string>
-  displayName: Volatile<string>
-  stateDir: Volatile<string>
-  baseUrl: Volatile<string>
-  proxyUrl: Volatile<string>
-  contextWindowLimit: Volatile<number>
-  modelContextWindowLimits: Volatile<Record<string, number>>
+  provider: VolatileValue<string>
+  displayName: VolatileValue<string>
+  stateDir: VolatileValue<string>
+  baseUrl: VolatileValue<string>
+  proxyUrl: VolatileValue<string>
+  contextWindowLimit: VolatileValue<number>
+  modelContextWindowLimits: VolatileValue<Record<string, number>>
 }
 
 /** What this plugin calls itself in diagnostics. */
@@ -109,12 +117,29 @@ export const inject = ['llm']
  * @param fallbackCode - the code to use when the error carries none.
  * @returns the error to throw onward.
  */
+function llmErrorFromFailure(failure: LlmFailure, options?: ErrorOptions): LlmError {
+  if (typeof LlmError.fromFailure === 'function') {
+    return LlmError.fromFailure(failure, options)
+  }
+  return new LlmError(failure.message, failure.code, {
+    ...options,
+    ...failure.status === undefined ? {} : { status: failure.status },
+  })
+}
+
 function asHostError(error: unknown, fallbackCode: string): Error {
   if (error instanceof LlmError) return error
   if (isCodedError(error)) {
-    return new LlmError(error.message, error.code, error.status === undefined ? {} : { status: error.status })
+    return llmErrorFromFailure({
+      message: error.message,
+      code: error.code,
+      ...error.status === undefined ? {} : { status: error.status },
+    }, { cause: error })
   }
-  return new LlmError(error instanceof Error ? error.message : String(error), fallbackCode)
+  return llmErrorFromFailure({
+    message: error instanceof Error ? error.message : String(error),
+    code: fallbackCode,
+  })
 }
 
 /**
