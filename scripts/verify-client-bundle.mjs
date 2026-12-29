@@ -113,10 +113,11 @@ let installed
 /**
  * A context recording what the card registers and mounts.
  *
- * The namespace is published by `$mount` and read back through `ctx.get`, which is
- * the arrangement the bundle relies on: it may not use the `ctx.remote.<namespace>`
- * accessor, because that form demands a declared dependency on a service the bundle
- * itself installs.
+ * The namespace is published by `$mount` as `remote:<namespace>` and read back
+ * through `ctx.get`. The bundle may not use `ctx.remote.<namespace>`, because
+ * that accessor demands a declared dependency on a service the bundle itself
+ * installs. Pre-0.4 hosts may still publish the same service as `remote.<namespace>`;
+ * the verifier accepts both lookup keys.
  */
 const ctx = {
   remote: {
@@ -133,7 +134,7 @@ const ctx = {
     },
   },
   get(name) {
-    return name === 'remote.chatgpt' ? installed : undefined
+    return name === 'remote:chatgpt' || name === 'remote.chatgpt' ? installed : undefined
   },
   slots: {
     inject(name, register) { registered.push({ name, entries: [] }); register() },

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.26-rc.2
+
+- Accept DeepSeek Harness 0.4 hosts with widened peer ranges for Cordis 4.0–4.3,
+  DSH LLM/Typert 0.2–0.4, and Schemastery 3.19–3.21. Look up the Client Remote
+  namespace under `remote:chatgpt`, and keep `remote.chatgpt` as a fallback for
+  earlier hosts.
+- Align with DSH 0.4 LLM request contracts: forward every declared request
+  purpose, accept one-shot user input without a message `source`, and use
+  `LlmError.fromFailure` on 0.4 hosts while still falling back to direct
+  `LlmError` construction on older runtimes.
+
 ## 0.1.26-rc.1
 
 - Release the local callback listener when the plugin unloads, including pending opens. Ignore late completions from cancelled or superseded attempts.

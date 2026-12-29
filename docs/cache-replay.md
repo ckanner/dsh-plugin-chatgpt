@@ -165,7 +165,7 @@ It bundles that checkout's real BlockAssembler and verifies assembly, empty
 encrypted reasoning, JSON restore, the plugin request boundary, and DSH's
 max-token block-pruning behavior. It neither boots a profile nor calls a model.
 Both CI and release checks run it against public DSH commit
-`d743267388641bc76f17c45ce8b4c231aed1d32c`, with the same malformed-stream
+`a27af8b2726eccfcbdbffc1c79b5100248bb81bc` (`dsh-v0.4.0-rc.1`), with the same malformed-stream
 fixtures as the unit tests. This is a checked contract for that pinned host,
 not a claim about every future DSH version. Run it against a candidate checkout
 when updating the host. Block-count guards deliberately invalidate pruned

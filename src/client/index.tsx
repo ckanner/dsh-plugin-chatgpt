@@ -16,15 +16,23 @@
  */
 
 import { Button, Input, Pill, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { ClientContextServices, Context as CordisContext } from '@deepseek-ai/cordis'
+import type { Context as CordisContext } from '@deepseek-ai/cordis'
+import type { SlotRegistry } from '@deepseek-ai/dsh-client-ui-renderer/client'
+import type {} from '@deepseek-ai/dsh-client-ui-settings-models/client'
 import type * as React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { REMOTE_NAMESPACE } from '../remote-methods.ts'
-import { remoteContribution } from './remote.ts'
+import { remoteContribution, type RemoteContribution } from './remote.ts'
 import { unwrap, type RemoteResult } from './result.ts'
 
 /** The browser context this plugin runs against. */
-type ClientContext = CordisContext & ClientContextServices
+type ClientContext = CordisContext & {
+  slots: SlotRegistry
+  remote: {
+    /** Mount this plugin's own generated Remote descriptors for the calling fiber. */
+    $mount(contribution: RemoteContribution): Promise<() => Promise<void>>
+  }
+}
 
 /** The namespace this plugin's provider row is registered under. */
 const SETTINGS_NS = 'chatgpt'
@@ -83,7 +91,9 @@ interface ChatGptRemote {
 
 
 /** The Cordis service key the Gateway installs this plugin's namespace under. */
-const REMOTE_SERVICE_KEY = `remote.${REMOTE_NAMESPACE}`
+const REMOTE_SERVICE_KEY = `remote:${REMOTE_NAMESPACE}`
+/** Pre-0.4 associated key; still normalized by current Cordis, kept as a fallback. */
+const LEGACY_REMOTE_SERVICE_KEY = `remote.${REMOTE_NAMESPACE}`
 
 /**
  * The Remote namespace for this plugin, or `undefined` before it is installed.
@@ -102,7 +112,7 @@ const REMOTE_SERVICE_KEY = `remote.${REMOTE_NAMESPACE}`
  * @returns the namespace, once it is usable.
  */
 function remoteNow(ctx: ClientContext): ChatGptRemote | undefined {
-  const namespace = ctx.get(REMOTE_SERVICE_KEY) as ChatGptRemote | undefined
+  const namespace = (ctx.get(REMOTE_SERVICE_KEY) ?? ctx.get(LEGACY_REMOTE_SERVICE_KEY)) as ChatGptRemote | undefined
   // A service that is present but half-installed would answer with no methods, so
   // the shape is checked rather than the lookup's success.
   return typeof namespace?.status === 'function' ? namespace : undefined

@@ -1,6 +1,8 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { REFUSED_FIELDS, toResponsesBody } from '../src/convert/request.ts'
+import { requestOf } from '../src/convert/harness.ts'
 
 /** The body's own keys, for asserting on refusals. */
 function keysOf(body: object): string[] {
@@ -8,6 +10,19 @@ function keysOf(body: object): string[] {
 }
 
 describe('toResponsesBody', () => {
+  it('accepts one-shot user input without a durable message source', () => {
+    const options: GenerateOptions = {
+      provider: 'chatgpt',
+      model: 'm',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    }
+
+    const request = requestOf(options)
+
+    assert.equal(request.messages[0]?.source, undefined)
+    assert.deepEqual(request.messages[0]?.content, [{ type: 'text', text: 'hi' }])
+  })
+
   it('normalizes an omitted reasoning summary to the required input array', () => {
     const body = toResponsesBody({ model: 'm', messages: [{
       role: 'assistant', content: '',

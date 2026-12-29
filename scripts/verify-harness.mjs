@@ -102,6 +102,7 @@ try {
       '@deepseek-ai/dsh-brand': join(dsh, 'packages/util/brand/src/index.ts'),
       '@deepseek-ai/dsh-util-values': join(dsh, 'packages/util/values/src/index.ts'),
       '@deepseek-ai/dsh-util-crypto': join(dsh, 'packages/util/crypto/src/index.ts'),
+      '@deepseek-ai/dsh-error': join(dsh, 'packages/util/error/src/index.ts'),
     },
   })
   const entry = join(directory, 'verify.mjs')
